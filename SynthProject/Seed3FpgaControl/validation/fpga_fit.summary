@@ -1,0 +1,18 @@
+Fitter Status : Successful - Mon Nov 30 15:11:22 2026
+Quartus Prime Version : 25.1std.0 Build 1129 10/21/2025 SC Lite Edition
+Revision Name : Seed3FpgaControl
+Top-level Entity Name : seed3_fpga_control
+Family : MAX 10
+Device : 10M50DAF484C7G
+Timing Models : Final
+Total logic elements : 6,555 / 49,760 ( 13 % )
+    Total combinational functions : 6,382 / 49,760 ( 13 % )
+    Dedicated logic registers : 1,237 / 49,760 ( 2 % )
+Total registers : 1237
+Total pins : 79 / 360 ( 22 % )
+Total virtual pins : 0
+Total memory bits : 0 / 1,677,312 ( 0 % )
+Embedded Multiplier 9-bit elements : 22 / 288 ( 8 % )
+Total PLLs : 0 / 4 ( 0 % )
+UFM blocks : 0 / 1 ( 0 % )
+ADC blocks : 0 / 2 ( 0 % )

@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from circuitlab.layout.assignment import assign_interchangeable_parts
 from circuitlab.layout.board_layers import layer_wires, move_board_wire, remap_wire_layers, set_wire_layer, wire_subset
-from circuitlab.layout.board_routing import optimize_board_wiring
+from circuitlab.layout.board_placement import optimize_board_placement
 from circuitlab.layout.checks import clear_package_wires, preserves_nets, segments_intersect
 from circuitlab.layout.editing import (
     GroundIsland, attached_ground_islands, flip_opamp_inputs, ground_attachment, ground_wire_alignments,
@@ -49,7 +49,7 @@ from circuitlab.layout.hierarchy import METHOD_PREFIX, hood_levels
 from circuitlab.layout.lead_spacing import shorten_symbol_leads
 from circuitlab.layout.persistence import pack_layout, restore_layout
 from circuitlab.layout.perfboard import (
-    TWO_TERMINAL, move_perfboard_parts, perfboard_issues, perfboard_layout, reroute_perfboard,
+    TWO_TERMINAL, excluded_parts, move_perfboard_parts, perfboard_issues, perfboard_layout, reroute_perfboard,
     resize_perfboard_parts, rotate_perfboard_parts, valid_perfboard_layout,
 )
 from circuitlab.layout.route_quality import crossing_count, wire_length
@@ -57,6 +57,9 @@ from circuitlab.layout.routing import fast_layout, schematic_layout
 from circuitlab.layout.shorten import optimize_layout, refine_automatic_layout
 from circuitlab.layout.stage_selection import local_stage_selection
 from circuitlab.layout.wire_edit import merge_strokes
+from circuitlab.layout.wire_visibility import (
+    remap_hidden_wires, restore_hidden_wires, set_wire_visible, visible_wire_layout,
+)
 from circuitlab.layout.wiring import labeled
 from circuitlab.math.report import component_labels
 from circuitlab.model.graph import Circuit, CircuitError
@@ -64,6 +67,8 @@ from circuitlab.viewer.behavior_diagram import BehaviorDiagram
 from circuitlab.viewer.behavior_scope import chip_diagram_model
 from circuitlab.viewer.snapping import GRID_STEP, grid_delta, grid_step, on_grid, snap_radius
 from circuitlab.viewer.perfboard import board_point, inverse_board_point, paint_perfboard, underside_offset
+from circuitlab.viewer.component_overlay import paint_component_overlay
+from circuitlab.viewer.placement_locks import paint_placement_locks
 
 INK = QColor("#192633")
 NET = QColor("#006565")
@@ -158,11 +163,12 @@ class SchematicDrag:
     blocked: bool = False
     underside: bool = False
     mirrored: bool = False
+    locked_parts: frozenset[str] = frozenset()
 
     @property
     def moving_selection(self):
         """Include the attached stage during a drag and keep explicit selection separate."""
-        return self.stage_group or self.selection
+        return (self.stage_group or self.selection) - self.locked_parts
 
     def accepts_offset(self, delta):
         return all(on_grid(a + d, self.grid_step) for a, d in zip(self.grid_anchor, delta))
@@ -566,8 +572,9 @@ class SchematicView(QGraphicsView):
         for symbol in layout.symbols:
             a, b = symbol_bounds(symbol, layout.rotations.get(symbol[0].name, 0), body_only=True)
             self.caption_bodies[self.level, symbol[0].name] = QRectF(point(a), point(b)).normalized().translated(self.offset)
-        top_wires = layer_wires(layout) if circuit.perfboard is not None else layout.wires
-        top_drawing = replace(layout, wires=top_wires)
+        shown = visible_wire_layout(layout)
+        top_wires = layer_wires(shown) if circuit.perfboard is not None else shown.wires
+        top_drawing = replace(shown, wires=top_wires)
         for name in (top_wires if wires_visible else ()):
             path = self.paths[name].path() if name in self.paths else QPainterPath()
             for a, b in merge_strokes(top_drawing.visible_segments(name)):
@@ -582,7 +589,7 @@ class SchematicView(QGraphicsView):
             item.setData(1, name)
             item.setToolTip(name)
         if circuit.perfboard is not None and wires_visible:
-            for net, edges in layer_wires(layout, underside=True).items():
+            for net, edges in layer_wires(shown, underside=True).items():
                 path = QPainterPath()
                 for a, b in merge_strokes(edges):
                     path.moveTo(self.mapped(a))
@@ -594,7 +601,7 @@ class SchematicView(QGraphicsView):
                 item.setData(1, net)
                 item.setToolTip(f"{net} · underside wire")
                 self.net_items[net].append(item)
-        for net, dots in (layout.junctions.items() if wires_visible else ()):
+        for net, dots in (shown.junctions.items() if wires_visible else ()):
             for dot in dots:
                 if circuit.perfboard is not None and not any(
                         segments_intersect((dot, dot), edge) for edge in top_wires.get(net, ())):
@@ -614,12 +621,18 @@ class SchematicView(QGraphicsView):
         tap_names = {tap.name for tap in circuit.wire_taps}
         counts = Counter()
         component_captions = []
+        overlay_items = {}
+        overlay_enabled = self.level is None and self.detail_root is None and circuit.perfboard and self.underside_visible
+        omitted = excluded_parts(circuit) if overlay_enabled else frozenset()
         for part, a, b, top in layout.symbols:
+            before = set(scene.items()) if overlay_enabled and part.name not in omitted else None
             turns = layout.rotations.get(part.name, 0)
             self.symbol_turn = (a, b, turns) if turns else None
             if part.kind == "H":
                 self.package(part, a, b, transistor_open=bool(part.base and part.name in self.expanded))
                 self.symbol_turn = None
+                if before is not None:
+                    overlay_items[part.name] = [item for item in scene.items() if item not in before]
                 continue
             counts[part.kind] += 1
             name = labels[part.name]
@@ -679,6 +692,8 @@ class SchematicView(QGraphicsView):
                     pos, alignment = (x, y + .1), "center"
             self.symbol_turn = None
             component_captions.append((name, pos, ("component", part.name), alignment, compact))
+            if before is not None:
+                overlay_items[part.name] = [item for item in scene.items() if item not in before]
         for pos in (layout.grounds if wires_visible else ()):
             net = layout.ground_names.get(pos, "0")
             self.ground(pos, net, layout.ground_rotations.get(pos, 0))
@@ -690,6 +705,8 @@ class SchematicView(QGraphicsView):
                                          move_key=("component", probe[1]),
                                          font=compact_font if compact else None)
             caption.setToolTip("\n".join(labels[probe[1]]))
+            if probe[1] in overlay_items:
+                overlay_items[probe[1]].append(caption)
         for name, pos in (layout.labels.items() if wires_visible else ()):
             if (
                 pos not in layout.grounds
@@ -787,19 +804,25 @@ class SchematicView(QGraphicsView):
             terminal.setZValue(1)
             terminal.setToolTip(net)
         if self.level is None and self.detail_root is None and circuit.perfboard and self.underside_visible:
-            self._paint_underside(circuit, layout)
+            self._paint_underside(circuit, layout, component_items=overlay_items)
+        if circuit.perfboard is not None:
+            paint_placement_locks(scene, layout, scale=SCALE, offset=self.offset,
+                                  key=(self.level, self.layout_mode))
 
-    def _paint_underside(self, circuit, layout):
+    def _paint_underside(self, circuit, layout, *, component_items=()):
         """Show solder pads and back wiring in a mirrored view of the same holes."""
         board = circuit.perfboard
         offset = underside_offset(board)
         paint_perfboard(self.scene(), board, scale=SCALE, mirror=True, offset=offset)
+        for part_name, items in dict(component_items).items():
+            paint_component_overlay(self.scene(), items, board, scale=SCALE, offset=offset, part_name=part_name)
 
         def mapped(at):
             return point(board_point(board, at, underside=True, offset=offset))
 
         if layout.wires_visible:
-            back = replace(layout, wires=layer_wires(layout, underside=True))
+            shown = visible_wire_layout(layout)
+            back = replace(shown, wires=layer_wires(shown, underside=True))
             for net in back.wires:
                 path = QPainterPath()
                 for a, b in merge_strokes(back.visible_segments(net)):
@@ -811,7 +834,7 @@ class SchematicView(QGraphicsView):
                 item.setToolTip(f"{net} · drag underside wire")
                 item.setCursor(Qt.CursorShape.OpenHandCursor)
                 self.net_items[net].append(item)
-            for net, dots in layout.junctions.items():
+            for net, dots in shown.junctions.items():
                 for dot in dots:
                     if any(segments_intersect((dot, dot), edge) for edge in back.wires.get(net, ())):
                         center = mapped(dot)
@@ -1287,6 +1310,7 @@ class SchematicView(QGraphicsView):
             aligned = align_layout(circuit, current, GRID_STEP)
             if aligned is None:
                 return False
+            aligned = remap_hidden_wires(current, aligned)
             if aligned != current:
                 changed[key] = aligned
         if not changed:
@@ -1313,23 +1337,26 @@ class SchematicView(QGraphicsView):
         changed = {}
         before_length = after_length = 0
         before_crossings = after_crossings = 0
-        reassigned = 0
+        repositioned = 0
         self.viewport().setCursor(Qt.CursorShape.WaitCursor)
         try:
             for key, circuit in self.levels.items():
                 current = self.manual_layouts.get(key, self.level_layouts[key])
                 if circuit.perfboard is not None:
                     assigned = assign_interchangeable_parts(circuit, current)
-                    optimized = optimize_board_wiring(circuit, assigned, reference=current)
+                    optimized = optimize_board_placement(circuit, assigned, reference=current)
                     # Keep a working drawing if a proposed identity assignment
                     # leaves no safe route at the fixed physical positions.
                     if (optimized is assigned and assigned is not current
                             and not preserves_nets(circuit, optimized) and preserves_nets(circuit, current)):
-                        optimized = optimize_board_wiring(circuit, current)
-                    reassigned += sum(before != after for before, after in zip(current.symbols, optimized.symbols))
+                        optimized = optimize_board_placement(circuit, current)
+                    repositioned += sum(before != after or current.rotations.get(before[0].name, 0)
+                                        != optimized.rotations.get(after[0].name, 0)
+                                        for before, after in zip(current.symbols, optimized.symbols))
                 else:
                     optimized = optimize_layout(circuit, current, move_parts=True, grid=GRID_STEP)
                     optimized = clear_ground_marks(circuit, optimized, grid=GRID_STEP, opamp_sideways=True)
+                optimized = remap_hidden_wires(current, optimized)
                 before_length += wire_length(current)
                 after_length += wire_length(optimized)
                 before_crossings += crossing_count(current)
@@ -1351,8 +1378,8 @@ class SchematicView(QGraphicsView):
         self._redraw(self.mapToScene(self.viewport().rect().center()), selected=self.highlight)
         self.placement_changed.emit()
         improvements = []
-        if reassigned:
-            improvements.append(f'{reassigned} matching parts reassigned')
+        if repositioned:
+            improvements.append(f'{repositioned} parts moved or rotated')
         if before_length > after_length + 1e-8:
             reduction = 100 * (before_length - after_length) / before_length
             improvements.append(f'{reduction:.1f}% shorter')
@@ -1930,6 +1957,8 @@ class SchematicView(QGraphicsView):
                 stop_at_terminal = False
                 for item in self.items(pos):
                     kind, key = item.data(0), item.data(2)
+                    if kind == "component-overlay":
+                        continue
                     if isinstance(kind, str) and kind.startswith("perfboard"):
                         continue
                     if kind == "back-pin":
@@ -2008,6 +2037,7 @@ class SchematicView(QGraphicsView):
             # An explicit selection is the user's group. Automatic stage
             # companions apply only when dragging one unselected component.
             expanded = frozenset(moving) if members else local_stage_selection(self.levels[key], layout, moving)
+            expanded -= layout.locked_parts
             if expanded != frozenset(moving):
                 stage_group = expanded
             carried = attached_ground_islands(layout, expanded)
@@ -2044,6 +2074,7 @@ class SchematicView(QGraphicsView):
             mirrored=board and self._underside_at(pos),
             underside=board and kind == "wire" and (
                 self._underside_at(pos) or wire_subset((edge,), layout.underside_wires.get(name, ()))),
+            locked_parts=layout.locked_parts,
         )
 
     def nearest_wire(self, pos, *, straight_only=True):
@@ -2058,6 +2089,7 @@ class SchematicView(QGraphicsView):
             layout = self.manual_layouts.get(key, self.level_layouts[key])
             if not layout.wires_visible:
                 continue
+            layout = visible_wire_layout(layout)
             board = self.levels[key].perfboard
             if mirrored and (key[0] is not None or board is None):
                 continue
@@ -2125,7 +2157,9 @@ class SchematicView(QGraphicsView):
         pixels_per_unit = max(self.transform().m11() * SCALE, 0.01)
         acquire, release = snap_radius(pixels_per_unit, drag.grid_step)
         previous = drag.preview
-        if drag.kind == "wire":
+        if drag.kind in {"component", "hood"} and drag.name in drag.locked_parts and not drag.moving_selection:
+            drag.preview = None
+        elif drag.kind == "wire":
             a, b = drag.edge
             distance = dx if a[0] == b[0] else dy
             pointer = raw[0] if a[0] == b[0] else raw[1]
@@ -2182,6 +2216,8 @@ class SchematicView(QGraphicsView):
             drag.preview = remap_wire_layers(drag.original, drag.preview,
                                             net=drag.name if drag.kind == "wire" else None,
                                             underside=drag.underside if drag.kind == "wire" else None)
+        if not drag.blocked:
+            drag.preview = remap_hidden_wires(drag.original, drag.preview)
         self._redraw(preview=drag, selected=drag.name if drag.kind == "wire" else self.highlight)
         self.viewport().setCursor(Qt.CursorShape.ForbiddenCursor if drag.blocked else Qt.CursorShape.ClosedHandCursor)
 
@@ -2494,6 +2530,7 @@ class SchematicView(QGraphicsView):
             reassigned = sum(before != after for before, after in zip(placement.symbols, assigned.symbols))
             drawing = reroute_perfboard(circuit, assigned, reference=reference, editable=True)
             drawing = remap_wire_layers(reference, drawing)
+            drawing = remap_hidden_wires(reference, drawing)
         self._commit_layout_edit(key, drawing, selected=self.highlight)
         message = ("Wires added from the current placement." if visible else
                    "Wires removed. Arrange parts, then right-click and choose Add wires.")
@@ -2502,7 +2539,75 @@ class SchematicView(QGraphicsView):
                        "Schematic names updated. Ctrl+Z restores the previous layout.")
         self.optimization_finished.emit(self.layout_issues[0].message if self.layout_issues else message)
 
+    def set_wire_visibility(self, key, net, *, edge=None, pin=None, location=None, visible=False):
+        """Remove or restore a drawn branch while retaining its electrical net."""
+        if not self.isEnabled() or self.drag is not None or key not in self.levels:
+            return
+        original = self.manual_layouts.get(key, self.level_layouts[key])
+        if not original.wires_visible:
+            return
+        drawing = set_wire_visible(original, net, edge=edge, pin=pin, point=location, visible=visible)
+        if drawing == original:
+            return
+        self._commit_layout_edit(key, drawing, selected=net)
+        self.optimization_finished.emit("Wire restored." if visible else
+                                       "Wire removed from the layout. Choose Add removed wires to restore it.")
+
+    def restore_removed_wires(self):
+        """Restore selectively removed wiring in one undoable edit."""
+        if not self.isEnabled() or self.drag is not None:
+            return
+        changed = {}
+        for key in self.levels:
+            current = self.manual_layouts.get(key, self.level_layouts[key])
+            if current.wires_visible and current.hidden_wires:
+                changed[key] = restore_hidden_wires(current)
+        if not changed:
+            return
+        self.remember_placements(changed)
+        self.manual_layouts.update(changed)
+        self.placement_changed.emit()
+        self._redraw(self.mapToScene(self.viewport().rect().center()), selected=self.highlight)
+        self.optimization_finished.emit("Removed wires restored. Ctrl+Z undoes this change.")
+
+    def _wire_visibility_menu(self, menu, event, wire=None, *, net=None, key=None):
+        if wire is not None:
+            key = wire[0]
+            net = wire[1] if net is None else net
+        if key is None:
+            for item in self.items(event.pos()):
+                candidate = item.data(2)
+                if isinstance(candidate, (tuple, list)) and tuple(candidate) in self.levels:
+                    key = tuple(candidate)
+                    break
+        key = key if key is not None else (None, self.layout_mode)
+        if key not in self.levels or net is None:
+            return
+        drawing = self.manual_layouts.get(key, self.level_layouts[key])
+        if not drawing.wires_visible:
+            return
+        location = self._board_location(event.pos(), key)
+        tolerance = 7 / max(self.transform().m11() * SCALE, .01)
+        contacts = [(math.dist(location, at), at) for name, at in drawing.pins() if name == net]
+        pin = None
+        if contacts:
+            distance, at = min(contacts)
+            if distance <= tolerance:
+                pin = at
+        edge = wire[2] if wire and wire[1] == net else None
+        if edge is not None or pin is not None:
+            if set_wire_visible(drawing, net, edge=edge, pin=pin, point=location) != drawing:
+                menu.addAction("Remove wire", lambda: self.set_wire_visibility(
+                    key, net, edge=edge, pin=pin, location=location))
+            if pin is not None and set_wire_visible(drawing, net, pin=pin, visible=True) != drawing:
+                menu.addAction("Add wire", lambda: self.set_wire_visibility(key, net, pin=pin, visible=True))
+        if net in drawing.hidden_wires and pin is None:
+            menu.addAction("Add removed wires on this net", lambda: self.set_wire_visibility(key, net, visible=True))
+
     def _wiring_menu(self, menu):
+        if any((drawing := self.manual_layouts.get(key, self.level_layouts[key])).wires_visible
+               and drawing.hidden_wires for key in self.levels):
+            menu.addAction("Add removed wires", self.restore_removed_wires)
         key = None, self.layout_mode
         circuit = self.levels.get(key)
         if circuit is not None and circuit.perfboard is not None:
@@ -2569,7 +2674,8 @@ class SchematicView(QGraphicsView):
         drawing = self.manual_layouts.get(key, self.level_layouts[key])
         members = self._selected_members(key, name)
         return [symbol for symbol in drawing.symbols
-                if symbol[0].name in members and symbol[0].kind in TWO_TERMINAL]
+                if symbol[0].name in members and symbol[0].name not in drawing.locked_parts
+                and symbol[0].kind in TWO_TERMINAL]
 
     def adjust_component_length(self, key, name=None):
         """Apply one hole span to the clicked part or its explicit selection."""
@@ -2605,6 +2711,33 @@ class SchematicView(QGraphicsView):
         if self._length_targets(key, name):
             menu.addAction("Adjust length…", lambda: self.adjust_component_length(key, name))
 
+    def set_parts_locked(self, locked, *, key=None, name=None):
+        """Protect the clicked part or the explicitly selected part group."""
+        key = self.selection_key if key is None else key
+        if not self.isEnabled() or self.drag is not None or key not in self.levels:
+            return
+        circuit = self.levels[key]
+        if circuit.perfboard is None:
+            return
+        original = self.manual_layouts.get(key, self.level_layouts[key])
+        names = self._selected_members(key, name) & {part.name for part, *_ in original.symbols}
+        locks = original.locked_parts | names if locked else original.locked_parts - names
+        if locks != original.locked_parts:
+            self._commit_layout_edit(key, replace(original, locked_parts=frozenset(locks)), selected=self.highlight)
+
+    def _lock_menu(self, menu, key=None, name=None):
+        key = self.selection_key if key is None else key
+        if key not in self.levels or self.levels[key].perfboard is None:
+            return
+        drawing = self.manual_layouts.get(key, self.level_layouts[key])
+        names = self._selected_members(key, name) & {part.name for part, *_ in drawing.symbols}
+        if names:
+            action = menu.addAction("Lock in place")
+            action.setCheckable(True)
+            action.setChecked(names <= drawing.locked_parts)
+            action.setToolTip("Keep these parts fixed during optimization, dragging, and rotation.")
+            action.triggered.connect(lambda: self.set_parts_locked(action.isChecked(), key=key, name=name))
+
     def _selection_transform_menu(self, menu):
         key = self.selection_key
         if key not in self.levels:
@@ -2616,6 +2749,7 @@ class SchematicView(QGraphicsView):
             menu.addAction("Rotate clockwise", lambda: self.rotate_selection(key))
             menu.addAction("Rotate counterclockwise", lambda: self.rotate_selection(key, direction=-1))
         self._length_menu(menu)
+        self._lock_menu(menu)
 
     def contextMenuEvent(self, event):
         wire = None
@@ -2632,6 +2766,8 @@ class SchematicView(QGraphicsView):
                     )
                     menu.addAction("Add pin…", lambda: self.pin_requested.emit(net))
                     self._wire_layer_menu(menu, event, self.nearest_wire(event.pos(), straight_only=False), net=net)
+                    self._wire_visibility_menu(menu, event, self.nearest_wire(event.pos(), straight_only=False),
+                                               net=net, key=tuple(key))
                     self._length_menu(menu)
                     self._label_menu(menu)
                     self._wiring_menu(menu)
@@ -2673,6 +2809,7 @@ class SchematicView(QGraphicsView):
                     if part and part.kind in {"O", "A"}:
                         menu.addAction("Flip +/− inputs", lambda: self.flip_opamp(key, name))
                     self._length_menu(menu, key, name)
+                    self._lock_menu(menu, key, name)
                     self._label_menu(menu, key, name)
                     self._wiring_menu(menu)
                     menu.addAction("Optimize wiring", self.optimize_wiring)
@@ -2684,6 +2821,7 @@ class SchematicView(QGraphicsView):
             menu = QMenu(self)
             self._selection_transform_menu(menu)
             self._wire_layer_menu(menu, event, wire)
+            self._wire_visibility_menu(menu, event, wire)
             self._label_menu(menu)
             self._wiring_menu(menu)
             menu.addAction("Optimize wiring", self.optimize_wiring)
@@ -2693,6 +2831,7 @@ class SchematicView(QGraphicsView):
         menu = QMenu(self)
         self._selection_transform_menu(menu)
         self._wire_layer_menu(menu, event, wire, net=net)
+        self._wire_visibility_menu(menu, event, wire, net=net)
         if kind == "pin":
             menu.addAction("Rename pin…", lambda: self.pin_renamed.emit(net))
             menu.addAction("Remove pin", lambda: self.pin_removed.emit(net))
@@ -2709,8 +2848,11 @@ class SchematicView(QGraphicsView):
     def _commit_layout_edit(self, key, drawing, *, selected, rotation=None):
         """Store one undoable layout edit and refresh the current view."""
         original = self.manual_layouts.get(key, self.level_layouts[key])
-        if self.levels[key].perfboard is not None:
+        if self.levels[key].perfboard is not None and (drawing.symbols != original.symbols or drawing.wires != original.wires):
             drawing = remap_wire_layers(original, drawing)
+        if (drawing.symbols != original.symbols or drawing.wires != original.wires
+                or drawing.rotations != original.rotations):
+            drawing = remap_hidden_wires(original, drawing)
         self.remember_placement(key)
         self.manual_layouts[key] = drawing
         if rotation is None:
@@ -2746,7 +2888,8 @@ class SchematicView(QGraphicsView):
             return
         original = self.manual_layouts.get(key, self.level_layouts[key])
         members = self._selected_members(key, name)
-        parts = frozenset(part.name for part, *_ in original.symbols if part.name in members)
+        parts = frozenset(part.name for part, *_ in original.symbols
+                          if part.name in members and part.name not in original.locked_parts)
         grounds = {pos for pos in original.grounds if ("ground", pos) in members}
         identity = parts | frozenset(("ground", pos) for pos in grounds)
         if not identity:
@@ -2790,6 +2933,8 @@ class SchematicView(QGraphicsView):
         if not self.isEnabled():
             return
         original = self.manual_layouts.get(key, self.level_layouts[key])
+        if name in original.locked_parts:
+            return
         drawing = flip_opamp_inputs(self.levels[key], original, name)
         if drawing is None:
             self.move_refused.emit()

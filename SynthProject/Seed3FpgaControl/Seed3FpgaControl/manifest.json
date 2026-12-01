@@ -1,0 +1,268 @@
+{
+  "project": "DE10-Lite FPGA oscillators / Daisy Seed3 PCM bridge",
+  "uart": {
+    "baud": 115200,
+    "format": "8N1",
+    "signal_voltage": "3.3 V",
+    "fpga_tx": "JP1 physical 1 / GPIO0 / V10",
+    "daisy_rx": "physical 15 / D14 / PB7 / USART1 RX",
+    "daisy_tx": "physical 14 / D13 / PB6 / USART1 TX",
+    "fpga_rx": "JP1 physical 2 / GPIO1 / W10"
+  },
+  "midi_input": {
+    "fpga_pin": "JP1 physical 3 / GPIO2 / V9, weak pull-up",
+    "baud": 31250,
+    "signal_voltage": "3.3 V logic, idle high; keyboard MIDI TX lead through 1 kOhm",
+    "behavior": "omni, monophonic last-note priority with highest-held fallback; first Note On enters MIDI mode; SW0..SW5 change or KEY0 returns to switches",
+    "daisy_firmware_change": "none for MIDI; MIDI notes become protocol v1 commands 01 and 04"
+  },
+  "fpga_device": "10M50DAF484C7G",
+  "fpga_clock_hz": 50000000,
+  "daisy_flash_base": "0x08000000",
+  "daisy_initial_stack": "0x20020000",
+  "daisy_reset_vector": "0x8000679",
+  "protocol_version": 1,
+  "bootloader_handoff": {
+    "command": "opcode 05, value 0x544F4F42 ('BOOT'); golden a5 5a 01 00 05 42 4f 4f 54 77",
+    "fpga_trigger": "KEY0 + KEY1 held 3 s; existing KEY1 held 3 s with SW9 mute also retained",
+    "after_ack": "FPGA transmits nothing until KEY0/power-on; HEX5..HEX3 show dFU",
+    "daisy_action": "gate 0, ACK, 150 ms fade, StopAudio, System::ResetToBootloader(STM) -> STM32 USB DFU",
+    "older_firmware": "error reply FF makes the FPGA resume with a full state burst"
+  },
+  "build_date": "2026-11-30",
+  "audio_outputs": {
+    "generator": "FPGA DDS",
+    "left": "commanded frequency",
+    "right": "min(2 * commanded frequency, 20000 Hz)",
+    "daisy": "SAI2 inputs 2/3 to onboard DAC outputs 0/1; safety fade only"
+  },
+  "audio_stream": {
+    "sample_rate_hz": 48000,
+    "bits": 24,
+    "slot_bits": 32,
+    "slots": 2,
+    "format": "signed MSB-justified, no I2S bit delay",
+    "fs_high": "left",
+    "clock_master": "Daisy SAI2 B",
+    "pins": {
+      "MAX10_CLK1_50": "P11",
+      "UART_TX": "V10",
+      "UART_RX": "W10",
+      "MIDI_RX": "V9",
+      "AUDIO_BCLK": "W9",
+      "AUDIO_FS": "V8",
+      "AUDIO_TX": "W8",
+      "AUDIO_RX": "V7",
+      "AUDIO_MCLK": "W7"
+    },
+    "mclk_required": false,
+    "return": "Daisy ADC to FPGA; FPGA input reserved, not processed"
+  },
+  "validation": {
+    "hardware_previous_uart_switch_link": "User confirmed 2026-11-29",
+    "hardware_audio_stream": "Not tested on physical boards; no flashing performed",
+    "hardware_midi_and_dfu_chord": "Not tested on physical boards",
+    "daisy": {
+      "firmware": "C:\\Users\\barteltc\\Documents\\Codex\\Object-Oriented-Circuits\\SynthProject\\Seed3FpgaControl\\daisy\\firmware\\Seed3FpgaControl.bin",
+      "bytes": 57892,
+      "initial_msp": "0x20020000",
+      "reset_vector": "0x8000679",
+      "flags": "0x5000400",
+      "layouts": {
+        "library": {
+          "struct daisy::Pin": 8,
+          "class daisy::DaisySeed": 172
+        },
+        "application": {
+          "struct daisy::Pin": 8,
+          "class daisy::DaisySeed": 172
+        }
+      },
+      "library_objects_checked": 198,
+      "application_enum_tag": 2,
+      "application_fp_tag": 8,
+      "application_vfp_args_tag": 1,
+      "source": "FPGA PCM received on SAI2 B; no Daisy oscillator generation",
+      "clock": "Daisy master SAI2 B, shared PLL3 with onboard SAI1",
+      "routing": "in2/3->out0/1; ADCin0/1->out2/3; unity plus100ms gate; watchdog1s; DFUopcode05 preserved",
+      "native_tests": [
+        "protocol_test PASS",
+        "bridge_test PASS"
+      ],
+      "SHA256": {
+        "Seed3FpgaControl.bin": "536cbbb59c1831f98a4aa717e0b8c4bd19c3c399758ac053f7672f88a04c5d39",
+        "Seed3FpgaControl.elf": "9999667e4e8841b7f6bf896199eddfbd9b5ccfbdda702cea6813ba3248a18f65",
+        "Seed3FpgaControl.map": "5330be16e305710ff3a4964ed738f706c12222286919cff50848de7bdb9fe980"
+      },
+      "clock_GPIO_qualification": {
+        "output_speed": "HIGH / OSPEEDR=10",
+        "pins": [
+          "PA1 MCLK/physical31",
+          "PA2 SCK/physical35",
+          "PG9 FS/physical34",
+          "PD11 SD_A/physical33"
+        ],
+        "other_GPIO_fields": "AF/MODER/PUPDR/OTYPER unchanged; PA0 receiver speed unchanged",
+        "compensation": "CSI CSIRDY + SYSCFG automatic codes (CCCSR.CS=0), HAL_EnableCompensationCell and CCCSR.READY; one shared10ms timeout; failedready leavesUARTavailable anddoesnotstartaudio",
+        "supply_mode": "Default hw.Init(false):400MHz,VOS1",
+        "datasheet_assumptions": "FSvalid<=20ns atOSPEEDR10,CL<=30pF,measurement0.5VDD; qualifieddevicevoltagerangeandIOcompensationrequired",
+        "hardware_status": "External PCM stream, wireload/skew and compensationready have not been measured on physicalhardware",
+        "reference": "https://www.st.com/resource/en/datasheet/stm32h750vb.pdf",
+        "independent_review": "keyboard_power_review checked local HAL/macros/source; no source-level issue found"
+      }
+    },
+    "fpga": {
+      "verified_utc": "2026-11-30T21:12:16.578860+00:00",
+      "hardware_tested": false,
+      "device": "10M50DAF484C7G",
+      "clock_hz": 50000000,
+      "SHA256": {
+        "Seed3FpgaControl.sof": "543bfe833ce494cb3c27a6fa838e7249889cc7da73964531823f4261c9ecac2a",
+        "Seed3FpgaControl.pof": "558208fd3a1cbc88cfd9dc4806e26382075a564d94b8907fbce61dd01c5652a1"
+      },
+      "bytes": {
+        "Seed3FpgaControl.sof": 3216588,
+        "Seed3FpgaControl.pof": 1450252
+      },
+      "rtl_SHA256": {
+        "rtl\\audio_dds.vhd": "e8440ed17eb4a58c2d8447e769163bfcbe206a9be15c8d3c4dfa5d4b78608de0",
+        "rtl\\audio_serializer.vhd": "60f6f93f0dc83dab28d7500c698973c414643d558e971916f081fd94e949d8f3",
+        "rtl\\audio_waveforms.vhd": "996e9e1fd2142f78bc94304fa2a0a6f66cc2fb6b1b1321890cc5a44782dede8f",
+        "rtl\\control_protocol.vhd": "59534ea946197473fd895e420d90cee0b41733132b27032283fb6932315ca129",
+        "rtl\\debounce.vhd": "454f8b3e226904e2043240c06413a9b85b3ccc0f3191f3d7bb2175be2d020f80",
+        "rtl\\midi_note_input.vhd": "566280ec0203781ed09b05c2ed579e7ef65e223b63034a6e5028db555a7981bc",
+        "rtl\\packet_receiver.vhd": "919f68904fe1be9f3f86ae920002fc13de3c20c64cc2a88cfdb8c141ce03b529",
+        "rtl\\seed3_controller.vhd": "d171128fb896ee386ad53cc64f064fbf66e843891993cfa579d765b72e922f57",
+        "rtl\\seed3_fpga_control.vhd": "f1f32717e360cc5000508e6fe721e80a908438f21ed1b771f1191e327995ca20",
+        "rtl\\uart_8n1.vhd": "b20c2f8d5832d75e2ebee3a05788a000b008e61b25858e4d392a351e85f47585"
+      },
+      "testbenches": [
+        "tb_seed3_controller",
+        "tb_uart_and_inputs",
+        "tb_seed3_startup",
+        "tb_midi_input",
+        "tb_midi_controller",
+        "tb_midi_top",
+        "tb_bootloader_controller",
+        "tb_bootloader_top",
+        "tb_bootloader_chord",
+        "tb_audio_serializer",
+        "tb_audio_dds",
+        "tb_audio_path"
+      ],
+      "tests_passed": 12,
+      "framing_cases": 120,
+      "features": [
+        "FPGA_DDS",
+        "24bit_MSB_justified_stereo",
+        "MIDI",
+        "UART_ACK_CRC",
+        "KEY0_KEY1_hold_DFU",
+        "KEY1_muted_hold_DFU",
+        "debounced_chord_release"
+      ],
+      "timing_ns": {
+        "worst_setup_slack": 1.298,
+        "worst_hold_slack": 0.14,
+        "actual_max_input_pad_data_delay": 6.486,
+        "actual_tx_clock_and_data_arrival": 10.416,
+        "input_pad_reserve": 8,
+        "synchronizer_event_max": 80,
+        "output_pad_reserve": 20,
+        "board_wire_skew_reserve": 20,
+        "receiver_setup_reserve": 20,
+        "nominal_half_cycle": 162.76041666666666,
+        "max_3200kHz_half_cycle": 156.25,
+        "conservative_margin_3200kHz": 8.25,
+        "fs_lag_bound": 30,
+        "scope": "Measured pad paths plus bounded event-latency/wiring budget; not a synchronous BCLK-to-50MHz STA relationship or hardware measurement."
+      },
+      "assigned_pins": {
+        "AUDIO_BCLK": "W9",
+        "AUDIO_FS": "V8",
+        "AUDIO_TX": "W8",
+        "AUDIO_RX": "V7",
+        "AUDIO_MCLK": "W7"
+      },
+      "resources": {
+        "logic_elements": 6555,
+        "registers": 1237,
+        "multiplier_9bit_elements": 22
+      },
+      "quartus_warnings": [
+        "Warning (10036): Verilog HDL or VHDL warning at seed3_fpga_control.vhd(56): object \"adc_left\" assigned a value but never read File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 56",
+        "Warning (10036): Verilog HDL or VHDL warning at seed3_fpga_control.vhd(56): object \"adc_right\" assigned a value but never read File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 56",
+        "Warning (10036): Verilog HDL or VHDL warning at audio_serializer.vhd(24): object \"mclk_sync\" assigned a value but never read File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/audio_serializer.vhd Line: 24",
+        "Warning (13024): Output pins are stuck at VCC or GND",
+        "    Warning (13410): Pin \"HEX2[6]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 29",
+        "    Warning (13410): Pin \"HEX3[0]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 29",
+        "    Warning (13410): Pin \"HEX3[6]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 29",
+        "    Warning (13410): Pin \"HEX3[7]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 29",
+        "    Warning (13410): Pin \"HEX4[1]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 29",
+        "    Warning (13410): Pin \"HEX4[2]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 29",
+        "    Warning (13410): Pin \"HEX4[3]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 29",
+        "    Warning (13410): Pin \"HEX4[7]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 29",
+        "    Warning (13410): Pin \"HEX5[0]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 29",
+        "    Warning (13410): Pin \"HEX5[5]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 29",
+        "    Warning (13410): Pin \"HEX5[7]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 29",
+        "Warning (292013): Feature LogicLock is only available with a valid subscription license. You can purchase a software subscription to gain full access to this feature.",
+        "Warning (169177): 19 pins must meet Intel FPGA requirements for 3.3-, 3.0-, and 2.5-V interfaces. For more information, refer to AN 447: Interfacing MAX 10 Devices with 3.3/3.0/2.5-V LVTTL/LVCMOS I/O Systems."
+      ],
+      "daisy_validation": "validation/daisy_bridge.json"
+    }
+  },
+  "files": {
+    "DaisySeed3_FpgaControl.bin": {
+      "bytes": 57892,
+      "sha256": "536cbbb59c1831f98a4aa717e0b8c4bd19c3c399758ac053f7672f88a04c5d39"
+    },
+    "DaisySeed3_FpgaControl.elf": {
+      "bytes": 120268,
+      "sha256": "9999667e4e8841b7f6bf896199eddfbd9b5ccfbdda702cea6813ba3248a18f65"
+    },
+    "DE10Lite_Seed3Control.pof": {
+      "bytes": 1450252,
+      "sha256": "558208fd3a1cbc88cfd9dc4806e26382075a564d94b8907fbce61dd01c5652a1"
+    },
+    "DE10Lite_Seed3Control.sof": {
+      "bytes": 3216588,
+      "sha256": "543bfe833ce494cb3c27a6fa838e7249889cc7da73964531823f4261c9ecac2a"
+    },
+    "v1_switch_only/DaisySeed3_FpgaControl.bin": {
+      "bytes": 59688,
+      "sha256": "22e094f32dc86eeb104b0153f50eb7ed601a7ad23326c5609cb1611333f7bcc4"
+    },
+    "v1_switch_only/DaisySeed3_FpgaControl.elf": {
+      "bytes": 123316,
+      "sha256": "e69cac0af9f333c7214a192fa83c6353330060ea10c6b2a52120b5a57a148e9f"
+    },
+    "v1_switch_only/DE10Lite_Seed3Control.pof": {
+      "bytes": 1450252,
+      "sha256": "9fdf41a66299192044688b83dd8ac5eed83b4c85cf27b45a8d44aa4e744c66d8"
+    },
+    "v1_switch_only/DE10Lite_Seed3Control.sof": {
+      "bytes": 3216588,
+      "sha256": "86ae9e83367b637f59810c870f1fa41aa122d381d4041c51d1bad05f05bfb8b4"
+    },
+    "v2_uart_midi_oscillator/DaisySeed3_FpgaControl.bin": {
+      "bytes": 60160,
+      "sha256": "e0e8439113abe6517d4db706da1b5d6261204a0f1d58840e131eeb03a5d9753b"
+    },
+    "v2_uart_midi_oscillator/DaisySeed3_FpgaControl.elf": {
+      "bytes": 124552,
+      "sha256": "3941e5319df10b1845b4cd09000c481f592ff6a6666308255c9db9dabb8caa2b"
+    },
+    "v2_uart_midi_oscillator/DE10Lite_Seed3Control.pof": {
+      "bytes": 1450252,
+      "sha256": "ffab7cce5045f4981045c1b6cee0614114c32c8884dbfee29e43c0516c584421"
+    },
+    "v2_uart_midi_oscillator/DE10Lite_Seed3Control.sof": {
+      "bytes": 3216588,
+      "sha256": "1cb3e1a3ac95a96277d4ebac456d713f2e4531b961ba18ba501ac28119664951"
+    },
+    "v2_uart_midi_oscillator/manifest.json": {
+      "bytes": 4664,
+      "sha256": "8b672b5a9437e1f5ebf8dba781a188e3dfaaf7704ae5d9326827bbd4778d97c8"
+    }
+  }
+}

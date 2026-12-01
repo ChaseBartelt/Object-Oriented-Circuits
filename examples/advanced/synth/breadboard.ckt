@@ -1,0 +1,77 @@
+// HYBRID-01: Analog Discovery bench hookup. Original signal-net names retained.
+// AD positive supply +5 V -> fpga_5v; AD GND -> breadboard ground rail.
+// Both LT1677s: pin 7=+5 V, pin 4=GND, pin 3=divider midpoint (~2.5 V).
+// W1 -> left input bank; W2 -> right. Both: 1 kHz, 100 mV peak (200 mVpp),
+// zero offset. Connect wave-generator GND and scope negatives to common GND.
+// Probe pin 6 first: ~2.5 V DC plus inverted input. Scope positives at jack tip/ring.
+// Jack: 1=sleeve, 2=ring, 5=tip, 3/4 unused. Confirm physical contacts by continuity.
+// Former 10 uF parts are 560 nF, matching your physical substitutions.
+
+include("LT1677");
+f = 1k;
+
+// Instrument models only; DC | AC separates supply bias from the test signals.
+VADPower(5V | 0V) between(fpga_5v, 0);
+VADLeft(0V | 0.070710678 Vrms) between(daisy_audio_out1, 0);
+VADRight(0V | 0.070710678 Vrms) between(daisy_audio_out2, 0);
+RbiasTop(10k) between(fpga_5v, vref_2v5);
+RbiasBottom(10k) between(vref_2v5, 0);
+Cref(560nF) between(vref_2v5, 0);
+
+chip HeadphoneJack5(sleeve, ring, aux3, aux4, tip) {
+    // Zero-current open-circuit marker, NOT a physical part or jack load.
+    IcontactMarker(0A | 0A) between(tip, sleeve);
+}
+
+circuit AudioChannel(source, amplifier_out, line_out,
+                     positive_supply, bias, ground) {
+
+    # Existing input capacitors: 3 x 560nF in parallel = 1.68uF.
+    C1(560nF) between(source, coupled);
+    C2(560nF) between(source, coupled);
+    C3(560nF) between(source, coupled);
+
+    # Inverting voltage gain = -(10k / 10k) = -1.
+    # Change feedback to 20k only if additional gain is needed.
+    Rin(10k) between(coupled, minus);
+    Rfeedback(10k) between(amplifier_out, minus);
+
+    # LT1677 DIP/SOIC physical pins, 1 to 8:
+    # 1 trim; 2 minus; 3 plus; 4 V-;
+    # 5 NC; 6 out; 7 V+; 8 trim.
+    # Single 5V supply: pin 7=+5V, pin 4=GND,
+    # pin 3=2.5V bias (NOT ground).
+    LT1677(trim1, minus, bias, ground,
+           nc5, amplifier_out, positive_supply, trim8);
+
+    # Local supply bypass capacitor: one per amplifier.
+    Cdecouple(100nF) between(positive_supply, ground);
+
+    # The output rests near 2.5V DC. This capacitor blocks that DC
+    # from the jack; positive side faces amplifier_out if polarized.
+    Coutput(560nF) between(amplifier_out, line_out);
+}
+
+main {
+    AudioChannel(daisy_audio_out1, amp_left, jack_tip, fpga_5v, vref_2v5, 0);
+    AudioChannel(daisy_audio_out2, amp_right, jack_ring, fpga_5v, vref_2v5, 0);
+    HeadphoneJack5(0, jack_ring, unused_aux3, unused_aux4, jack_tip);
+
+    // AD scope input models ONLY: do not solder these 1 Mohm resistors.
+    RscopeLeft(1M) between(jack_tip, 0);
+    RscopeRight(1M) between(jack_ring, 0);
+    measure = V fpga_5v 0;
+    measure = V vref_2v5 0;
+    measure = V daisy_audio_out1 0;
+    measure = V daisy_audio_out2 0;
+    measure = V amp_left 0;
+    measure = V amp_right 0;
+    measure = V jack_tip 0;
+    measure = V jack_ring 0;
+    perf[A-R,1-24] exclude[VADPower, VADLeft, VADRight, HeadphoneJack5, RscopeLeft, RscopeRight];
+}
+
+
+# @ooc-layout-begin padding=2
+# {"version":1,"mode":"auto","layouts":[[null,"auto",{"symbols":[["VADPower","V",["fpga_5v","0"],[16.0,4.0],[16.0,2.0],"+"],["VADLeft","V",["daisy_audio_out1","0"],[7,5],[7,3],"+"],["VADRight","V",["daisy_audio_out2","0"],[9.0,6.0],[9.0,4.0],"+"],["RbiasTop","R",["fpga_5v","vref_2v5"],[13.0,-4.0],[10.0,-4.0],"+"],["RbiasBottom","R",["vref_2v5","0"],[4.0,-8.0],[2.0,-8.0],"+"],["Cref","C",["vref_2v5","0"],[3.0,-8.0],[3.0,-10.0],"+"],["C1_AudioChannel_1","C",["daisy_audio_out1","AudioChannel_1.coupled"],[0.0,0.0],[0.0,-6.0],"+"],["C2_AudioChannel_1","C",["daisy_audio_out1","AudioChannel_1.coupled"],[2.0,0.0],[2.0,-6.0],"+"],["C3_AudioChannel_1","C",["daisy_audio_out1","AudioChannel_1.coupled"],[4.0,0.0],[4.0,-6.0],"+"],["Rin_AudioChannel_1","R",["AudioChannel_1.coupled","AudioChannel_1.minus"],[5.0,-6.0],[5.0,-8.0],"+"],["Rfeedback_AudioChannel_1","R",["amp_left","AudioChannel_1.minus"],[6.0,-4.0],[6.0,-6.0],"+"],["@method:1","H",["AudioChannel_1.trim1","AudioChannel_1.minus","vref_2v5","0","AudioChannel_1.nc5","amp_left","fpga_5v","AudioChannel_1.trim8"],[10,-1.5],[13,-1.5],"+"],["Cdecouple_AudioChannel_1","C",["fpga_5v","0"],[14,-6],[14,-8],"+"],["Coutput_AudioChannel_1","C",["amp_left","jack_tip"],[3.0,-13.0],[3.0,-15.0],"+"],["C1_AudioChannel_2","C",["daisy_audio_out2","AudioChannel_2.coupled"],[19.0,0.0],[19.0,-6.0],"+"],["C2_AudioChannel_2","C",["daisy_audio_out2","AudioChannel_2.coupled"],[21.0,0.0],[21.0,-6.0],"+"],["C3_AudioChannel_2","C",["daisy_audio_out2","AudioChannel_2.coupled"],[23.0,0.0],[23.0,-6.0],"+"],["Rin_AudioChannel_2","R",["AudioChannel_2.coupled","AudioChannel_2.minus"],[19.0,-7.0],[19.0,-9.0],"+"],["Rfeedback_AudioChannel_2","R",["amp_right","AudioChannel_2.minus"],[15.0,-12.0],[15.0,-10.0],"+"],["@method:3","H",["AudioChannel_2.trim1","AudioChannel_2.minus","vref_2v5","0","AudioChannel_2.nc5","amp_right","fpga_5v","AudioChannel_2.trim8"],[10,-6.5],[13,-6.5],"+"],["Cdecouple_AudioChannel_2","C",["fpga_5v","0"],[15,-6],[15,-8],"+"],["Coutput_AudioChannel_2","C",["amp_right","jack_ring"],[3.0,-10.0],[3.0,-12.0],"+"],["@method:4","H",["0","jack_ring","unused_aux3","unused_aux4","jack_tip"],[26.0,-4.0],[29.0,-4.0],"+"],["RscopeLeft","R",["jack_tip","0"],[32,-8],[34,-8],"+"],["RscopeRight","R",["jack_ring","0"],[32,-12],[34,-12],"+"]],"wires":{"fpga_5v":[[[13.0,-6.0],[15.0,-6.0]],[[13.0,-4.0],[13.5,-4.0]],[[13.0,-1.0],[15.0,-1.0]],[[13.5,-6.0],[13.5,-1.0]],[[15.0,-1.0],[15.0,3.0]]],"AudioChannel_1.coupled":[[[0.0,-6.0],[5.0,-6.0]]],"AudioChannel_2.coupled":[[[19.0,-7.0],[19.0,-6.0]],[[19.0,-6.0],[23.0,-6.0]]],"daisy_audio_out1":[[[0.0,0.0],[4.0,0.0]],[[4.0,0.0],[4.0,5.0]],[[4.0,5.0],[7.0,5.0]]],"daisy_audio_out2":[[[9.0,6.0],[11.5,6.0]],[[11.5,4.5],[11.5,6.0]],[[11.5,4.5],[19.0,4.5]],[[19.0,0.0],[19.0,4.5]],[[19.0,0.0],[21.0,0.0]],[[21.0,0.0],[23.0,0.0]]],"vref_2v5":[[[4.0,-9.0],[4.0,-8.0]],[[9.5,-7.0],[9.5,-2.0]],[[9.5,-7.0],[10.0,-7.0]],[[9.5,-4.0],[10.0,-4.0]],[[9.5,-2.0],[10.0,-2.0]]],"AudioChannel_1.minus":[[[5.0,-8.0],[6.0,-8.0]],[[6.0,-8.0],[6.0,-6.0]],[[6.0,-6.0],[6.5,-6.0]],[[6.5,-6.0],[6.5,-1.0]],[[6.5,-1.0],[10.0,-1.0]]],"AudioChannel_2.minus":[[[12.0,-9.0],[19.0,-9.0]],[[16.0,-11.0],[16.0,-9.0]],[[10.0,-6.0],[12.0,-6.0]],[[12.0,-9.0],[12.0,-6.0]]],"amp_right":[[[4.0,-11.0],[13.5,-11.0]],[[13.0,-7.0],[13.5,-7.0]],[[13.5,-11.0],[13.5,-7.0]],[[13.5,-11.0],[14.0,-11.0]]],"jack_ring":[[[2.0,-12.0],[2.0,-11.0]],[[2.0,-12.0],[32.0,-12.0]],[[25.5,-12.0],[25.5,-4.0]],[[25.5,-4.0],[26.0,-4.0]]],"jack_tip":[[[2.0,-14.0],[2.0,-13.0]],[[2.0,-13.0],[18.0,-13.0]],[[18.0,-13.0],[20.5,-13.0]],[[20.5,-13.0],[20.5,-8.0]],[[20.5,-8.0],[29.5,-8.0]],[[29.0,-3.0],[29.5,-3.0]],[[29.5,-8.0],[29.5,-3.0]],[[29.5,-8.0],[32.0,-8.0]]],"0":[[[2.0,-9.5],[2.0,-8.0]],[[2.0,-9.5],[10.0,-9.5]],[[7.0,3.0],[9.0,3.0]],[[9.0,-8.0],[9.0,-2.0]],[[9.0,-8.0],[10.0,-8.0]],[[10.0,-10.0],[10.0,-8.0]],[[10.0,-10.0],[14.0,-10.0]],[[14.0,-8.0],[15.0,-8.0]],[[34.0,-12.0],[34.0,-8.0]],[[9.0,-3.0],[10.0,-3.0]],[[9.0,-2.0],[9.0,4.0]],[[9.0,4.0],[26.0,4.0]],[[14.0,-10.0],[14.0,-8.0]],[[17.0,3.0],[17.0,4.0]],[[26.0,-3.0],[26.0,4.0]],[[26.0,-1.5],[34.0,-1.5]],[[34.0,-8.0],[34.0,-1.5]]],"amp_left":[[[4.0,-14.0],[5.5,-14.0]],[[5.5,-14.0],[5.5,-4.0]],[[5.5,-4.0],[6.0,-4.0]],[[6.0,-4.0],[6.0,-2.5]],[[6.0,-2.5],[13.0,-2.5]],[[13.0,-2.5],[13.0,-2.0]]]},"junctions":{},"labels":{},"grounds":[],"ground_names":[],"ground_rotations":[],"connectors":[["vref_2v5",[4.0,-8.5],"vref_2v5",true,false],["vref_2v5",[9.5,-7.0],"vref_2v5",false,true]],"boundary":{},"rotations":{"Rfeedback_AudioChannel_2":1,"Coutput_AudioChannel_2":1,"Cref":1,"Coutput_AudioChannel_1":1,"VADPower":3},"crossings":[],"label_offsets":[[["component","RbiasTop"],[0.023544612832724073,0.3296245796581288]]],"pin_grid":1,"compact_labels":["C1_AudioChannel_1","C1_AudioChannel_2","C2_AudioChannel_1","C2_AudioChannel_2","C3_AudioChannel_1","C3_AudioChannel_2","Cdecouple_AudioChannel_1","Cdecouple_AudioChannel_2","Coutput_AudioChannel_1","Coutput_AudioChannel_2","Cref","RbiasBottom","RbiasTop","Rfeedback_AudioChannel_1","Rfeedback_AudioChannel_2","Rin_AudioChannel_1","Rin_AudioChannel_2","VADLeft","VADPower","VADRight"],"locked_parts":["@method:1","@method:3","C1_AudioChannel_1","C1_AudioChannel_2","C2_AudioChannel_1","C2_AudioChannel_2","C3_AudioChannel_1","C3_AudioChannel_2","Cdecouple_AudioChannel_1","Cdecouple_AudioChannel_2","Coutput_AudioChannel_1","Coutput_AudioChannel_2","Cref","RbiasBottom","RbiasTop","Rfeedback_AudioChannel_1","Rfeedback_AudioChannel_2","Rin_AudioChannel_1"],"underside_wires":{"AudioChannel_2.minus":[[[10.0,-6.0],[12.0,-6.0]],[[12.0,-9.0],[12.0,-6.0]]],"amp_right":[[[13.0,-7.0],[13.5,-7.0]],[[13.5,-11.0],[13.5,-7.0]],[[13.5,-11.0],[14.0,-11.0]]],"jack_tip":[[[18.0,-13.0],[20.5,-13.0]],[[20.5,-13.0],[20.5,-8.0]],[[20.5,-8.0],[32.0,-8.0]],[[29.0,-3.0],[29.5,-3.0]],[[29.5,-8.0],[29.5,-3.0]]],"0":[[[9.0,-3.0],[10.0,-3.0]],[[9.0,-2.0],[9.0,4.0]],[[9.0,4.0],[26.0,4.0]],[[14.0,-10.0],[14.0,-8.0]],[[17.0,3.0],[17.0,4.0]],[[26.0,-3.0],[26.0,4.0]],[[26.0,-1.5],[34.0,-1.5]],[[34.0,-8.0],[34.0,-1.5]]],"amp_left":[[[4.0,-14.0],[5.5,-14.0]],[[5.5,-14.0],[5.5,-4.0]],[[5.5,-4.0],[6.0,-4.0]],[[6.0,-4.0],[6.0,-2.5]],[[6.0,-2.5],[13.0,-2.5]],[[13.0,-2.5],[13.0,-2.0]]]}}]],"logic":{"schematic":{},"simulation":{}}}
+# @ooc-layout-end

@@ -318,11 +318,17 @@ Ctrl-click parts or Ctrl-drag a selection box to select several. Right-click a s
 
 Perfboard wires use half-hole routing steps and can extend outside the board; physical part contacts still snap to whole holes. **Split** creates independently movable matching ends, which stay separate when nearby parts move or rotate. To arrange parts first, right-click and choose **Remove all wires**, move or rotate the parts, then choose **Add wires** to connect their current placement. This placement mode supports Undo and save/reopen without changing the simulated circuit.
 
+To remove individual cables from the drawing, right-click a wire and choose **Remove wire**. Only that branch, up to the next junction or terminal, disappears; the circuit connections stay intact. Right-click its component pin and choose **Add wire**, or choose **Add removed wires** to restore all selectively removed branches. This works on ordinary schematics and both perfboard faces, supports Undo, and saves with the layout.
+
 **Add wires** and **Optimize wiring** also match interchangeable resistors, capacitors, and other passive parts to nearer connections. Parts must have the same type, value, and model. Their schematic names and source connections move together between the existing physical positions; the source code and chip pin assignments stay intact. The result supports Undo and saves with the layout.
 
 Double-click an empty area of the green perfboard to show a second, mirrored **Underside** view beside it. Hole labels identify the same physical holes on both faces. Right-click a wire or connected component pin and choose **Wire underneath** to put that branch on the solder side. Back wires appear in copper on the underside and dashed on the component side. Drag them in either view to adjust their route; **Wire on top** returns them to the component side. Face assignments support Undo and save/reopen. Double-click the board again, or use **Hide underside**, to close the second view. Ordinary clicks leave the view open.
 
-**Optimize wiring** automatically considers both faces, choosing shorter routes and reducing crossings while keeping the physical part positions fixed. It can run wires beneath components and switch faces at available holes. The underside opens automatically when the result uses it; the complete optimization is one Undo step.
+The underside includes a faint mirrored overlay of the mounted component shapes, chip notches, and readable labels to guide soldering. Pads and copper wiring remain above the overlay, which follows part movement and rotation. Excluded external parts are omitted from this reference.
+
+**Optimize wiring** moves and rotates unlocked parts into tighter connected groups, then routes across both faces to shorten wires and reduce crossings. It keeps user-adjusted lead spans and can run wires beneath components or switch faces at available holes. The underside opens automatically when the result uses it; the complete optimization is one Undo step.
+
+Right-click a part and check **Lock in place** to keep its position, orientation, and identity fixed. Ctrl-select several parts to lock or unlock them together. Locked parts show a small padlock and remain protected during optimization, dragging, rotation, and length changes. Uncheck the same option to reposition them. Locks support Undo and save/reopen.
 
 ## FPGA
 

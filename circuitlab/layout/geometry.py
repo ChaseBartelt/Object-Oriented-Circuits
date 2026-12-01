@@ -277,6 +277,8 @@ class Layout:
     wires_visible: bool = True
     wiring_positions: dict = field(default_factory=dict)
     underside_wires: dict = field(default_factory=dict)
+    locked_parts: frozenset[str] = frozenset()
+    hidden_wires: dict = field(default_factory=dict)
 
     @property
     def uses_packages(self):

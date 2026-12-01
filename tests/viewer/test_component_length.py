@@ -147,7 +147,8 @@ class ComponentLengthTest(unittest.TestCase):
         self.assertEqual(self.contacts(), expected)
         self.assertTrue(self.view.align_to_grid())
         self.view.optimize_wiring()
-        self.assertEqual(self.contacts(), expected)
+        self.assertAlmostEqual(math.dist(*self.contacts()), 6)
+        self.assertTrue(preserves_nets(self.circuit, self.view.layout))
 
     def test_hidden_resize_is_retained_when_wires_are_added(self):
         self.view.set_wires_visible(False)

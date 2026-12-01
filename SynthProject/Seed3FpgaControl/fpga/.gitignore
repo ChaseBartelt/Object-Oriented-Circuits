@@ -1,0 +1,14 @@
+/build/
+/output_files/
+/db/
+/incremental_db/
+/simulation/
+*.qws
+*.bak
+*.rpt
+*.summary
+*.smsg
+*.jdi
+*.pin
+*.done
+*.vcd

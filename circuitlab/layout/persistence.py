@@ -14,6 +14,7 @@ import time
 
 from circuitlab.layout.geometry import Layout
 from circuitlab.layout.board_layers import remap_wire_layers, wire_subset
+from circuitlab.layout.wire_visibility import remap_hidden_wires
 from circuitlab.layout.checks import preserves_nets
 from circuitlab.layout.checks import mark_crossings as _mark_crossings
 from circuitlab.layout.wire_edit import replace_route
@@ -250,7 +251,9 @@ def pack_layout(layout):
         "label_offsets": list(layout.label_offsets.items()),
         **({"pin_grid": layout.pin_grid} if layout.pin_grid else {}),
         **({"compact_labels": sorted(layout.compact_labels)} if layout.compact_labels else {}),
+        **({"locked_parts": sorted(layout.locked_parts)} if layout.locked_parts else {}),
         **({"underside_wires": layout.underside_wires} if layout.underside_wires else {}),
+        **({"hidden_wires": layout.hidden_wires} if layout.hidden_wires else {}),
         **({"wires_visible": False,
             "wiring_positions": [[name, a, b, turns]
                                  for name, (a, b, turns) in sorted(layout.wiring_positions.items())]}
@@ -280,6 +283,30 @@ def restore_layout(record, circuit, boundary, *, editable_perfboard=False):
             raise ValueError("Invalid crossing coordinate")
         return value
 
+    def assigned_routes(field, wires, known_nets):
+        rows = record.get(field, {})
+        if not isinstance(rows, dict):
+            return None
+        result = {}
+        for net, members in rows.items():
+            if not isinstance(net, str) or net not in known_nets or net not in wires or not isinstance(members, list):
+                return None
+            edges, seen = [], set()
+            for row in members:
+                if not isinstance(row, (list, tuple)) or len(row) != 2:
+                    return None
+                a, b = point(row[0]), point(row[1])
+                edge = tuple(sorted((a, b)))
+                if a == b or edge in seen:
+                    return None
+                seen.add(edge)
+                edges.append(edge)
+            if not wire_subset(edges, wires[net]):
+                return None
+            if edges:
+                result[net] = edges
+        return result
+
     try:
         wires_visible = record.get("wires_visible", True)
         if type(wires_visible) is not bool:
@@ -291,6 +318,10 @@ def restore_layout(record, circuit, boundary, *, editable_perfboard=False):
         compact_labels = record.get("compact_labels", [])
         if (not isinstance(compact_labels, list)
                 or any(not isinstance(name, str) or name not in parts for name in compact_labels)):
+            return None
+        locked_parts = record.get("locked_parts", [])
+        if (not isinstance(locked_parts, list)
+                or any(not isinstance(name, str) or name not in parts for name in locked_parts)):
             return None
         symbols = []
         for name, kind, nets, a, b, top in record["symbols"]:
@@ -322,34 +353,19 @@ def restore_layout(record, circuit, boundary, *, editable_perfboard=False):
             return None
         wires = {net: [(point(a), point(b)) for a, b in edges]
                  for net, edges in record["wires"].items()}
-        underside_rows = record.get("underside_wires", {})
-        if not isinstance(underside_rows, dict):
-            return None
         known_nets = {net for part in parts.values() for net in part.terminal_nets} | set(boundary)
-        underside_wires = {}
-        for net, rows in underside_rows.items():
-            if not isinstance(net, str) or net not in known_nets or net not in wires or not isinstance(rows, list):
-                return None
-            edges, seen = [], set()
-            for row in rows:
-                if not isinstance(row, (list, tuple)) or len(row) != 2:
-                    return None
-                a, b = point(row[0]), point(row[1])
-                edge = tuple(sorted((a, b)))
-                if a == b or edge in seen:
-                    return None
-                seen.add(edge)
-                edges.append(edge)
-            if not wire_subset(edges, wires[net]):
-                return None
-            if edges:
-                underside_wires[net] = edges
+        underside_wires = assigned_routes("underside_wires", wires, known_nets)
+        hidden_wires = assigned_routes("hidden_wires", wires, known_nets)
+        if underside_wires is None or hidden_wires is None:
+            return None
         drawing = Layout(
             pin_grid=grid,
             compact_labels=frozenset(compact_labels),
+            locked_parts=frozenset(locked_parts),
             wires_visible=wires_visible,
             wiring_positions=wiring_positions,
             underside_wires=underside_wires,
+            hidden_wires=hidden_wires,
             symbols=symbols,
             positions={part.name: a for part, a, _, _ in symbols},
             rotations={name: rotation(turns) for name, turns in record["rotations"].items()},
@@ -377,11 +393,12 @@ def restore_layout(record, circuit, boundary, *, editable_perfboard=False):
                 return drawing
             before_repair = (
                 replace(drawing, wires={net: list(edges) for net, edges in drawing.wires.items()})
-                if drawing.underside_wires else None
+                if drawing.underside_wires or drawing.hidden_wires else None
             )
             _restore_ground_boundaries(drawing, circuit.grounds)
             if before_repair is not None:
                 drawing = remap_wire_layers(before_repair, drawing)
+                drawing = remap_hidden_wires(before_repair, drawing)
             if (editable_perfboard and circuit.perfboard is not None and grid == 1
                     and len(symbols) == len(parts)
                     and {part.name for part, *_ in symbols} == parts.keys()):

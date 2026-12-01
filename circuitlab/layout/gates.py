@@ -423,6 +423,8 @@ def rebind_layout(layout, template, view, pins, boundary, *, template_pins=None)
         wires=merge(layout.wires),
         underside_wires={net: list(dict.fromkeys(tuple(sorted(edge)) for edge in edges))
                          for net, edges in merge(layout.underside_wires).items()},
+        hidden_wires={net: list(dict.fromkeys(tuple(sorted(edge)) for edge in edges))
+                      for net, edges in merge(layout.hidden_wires).items()},
         junctions=merge(layout.junctions),
         labels={nets[net]: pos for net, pos in layout.labels.items()},
         boundary=boundary_positions,
@@ -433,6 +435,7 @@ def rebind_layout(layout, template, view, pins, boundary, *, template_pins=None)
         crossings={(nets[net], a, b): cuts for (net, a, b), cuts in layout.crossings.items()},
         label_offsets=label_offsets,
         compact_labels=frozenset(parts[name].name for name in layout.compact_labels if name in parts),
+        locked_parts=frozenset(parts[name].name for name in layout.locked_parts if name in parts),
     )
     if not drawing.wires_visible:
         names = {part.name for part, *_ in drawing.symbols}

@@ -1,0 +1,44 @@
+{
+  "target": "Daisy Seed3 / STM32H750, internal flash",
+  "flash_address": "0x08000000",
+  "initial_stack_pointer": "0x20020000",
+  "reset_vector": "0x80009f1",
+  "left_hz": 440,
+  "right_hz": 880,
+  "sample_rate_hz": 48000,
+  "digital_peak_amplitude": 0.05,
+  "build_revision": "audio-abi-fix-1",
+  "enum_abi": "int-sized enums in both application and libDaisy",
+  "led_blink_requires_audio_callbacks": true,
+  "startup_fade_ms": 100,
+  "libdaisy_version": "v9.0.0",
+  "libdaisy_commit": "08087203debc646d3710ec8caa35bac6cf20ab5e",
+  "submodule_revisions": {
+    "Drivers/CMSIS-DSP": "3a04f817a4380c00ff51f9bcdc6c4e4bb7a18b80",
+    "Drivers/CMSIS-Device/ST/STM32H7xx": "6dac8c24d7b38ab20806d27dd7d8285a6433b8f7",
+    "Drivers/CMSIS_5": "2b7495b8535bdcb306dac29b9ded4cfb679d7e5c",
+    "Drivers/STM32H7xx_HAL_Driver": "404a70d4c19c124636c78801ff7c0dbc87bc4256",
+    "Middlewares/ST/STM32_USB_Device_Library": "7b5e6886d2f11ad15d2b46364e8a96984358f639"
+  },
+  "compiler": "Zig 0.15.2 Clang/LLD; GNU Arm Embedded 10.2.1 target runtime",
+  "cpu": "Cortex-M7 Thumb, FPv5-D16 double-precision hard-float ABI",
+  "library_source_files_compiled": 198,
+  "unused_library_modules_omitted": [
+    "per/pwm.cpp"
+  ],
+  "files": {
+    "Seed3ToneTest.bin": {
+      "bytes": 57412,
+      "sha256": "06a5ada39c953691fb0f162882e309fc6cf05401839df9266e3761f6fa8d9c6e"
+    },
+    "Seed3ToneTest.elf": {
+      "bytes": 118672,
+      "sha256": "1d5c569c11e915686c404f40e70b977971d499cadaeb7cdf64aec76dfc58b78f"
+    },
+    "main.cpp": {
+      "bytes": 2058,
+      "sha256": "2d57a234a5b89d409eb1296712f4165b2c454c7af94fc891ed2067fdc7d1c836"
+    }
+  },
+  "validation": "Compiled and linked; flash size/reset vectors checked. Not flashed or hardware tested."
+}

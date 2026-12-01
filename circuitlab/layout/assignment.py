@@ -67,8 +67,10 @@ def assign_interchangeable_parts(circuit, drawing, *, reference=None):
     reference = reference or drawing
     excluded = {name.casefold() for name in circuit.perfboard.exclusions}
     groups = defaultdict(list)
+    # Each index is both a source identity and a destination slot. Removing
+    # locked indices here protects both sides of every later assignment.
     for index, (part, *_) in enumerate(drawing.symbols):
-        if (part.kind not in PASSIVES or part.value is None
+        if (part.name in drawing.locked_parts or part.kind not in PASSIVES or part.value is None
                 or excluded.intersection((part.name.casefold(), part.label.casefold()))):
             continue
         signature = replace(part, name="", p="", n="", label="", order=0)

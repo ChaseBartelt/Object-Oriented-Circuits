@@ -1,0 +1,94 @@
+{
+  "project": "DE10-Lite / Daisy Seed3 oscillator control",
+  "uart": {
+    "baud": 115200,
+    "format": "8N1",
+    "signal_voltage": "3.3 V",
+    "fpga_tx": "JP1 physical 1 / GPIO0 / V10",
+    "daisy_rx": "physical 15 / D14 / PB7 / USART1 RX",
+    "daisy_tx": "physical 14 / D13 / PB6 / USART1 TX",
+    "fpga_rx": "JP1 physical 2 / GPIO1 / W10"
+  },
+  "midi_input": {
+    "fpga_pin": "JP1 physical 3 / GPIO2 / V9, weak pull-up",
+    "baud": 31250,
+    "signal_voltage": "3.3 V logic, idle high; keyboard MIDI TX lead through 1 kOhm",
+    "behavior": "omni, monophonic last-note priority with highest-held fallback; first Note On enters MIDI mode; SW0..SW5 change or KEY0 returns to switches",
+    "daisy_firmware_change": "none for MIDI; MIDI notes become protocol v1 commands 01 and 04"
+  },
+  "fpga_device": "10M50DAF484C7G",
+  "fpga_clock_hz": 50000000,
+  "daisy_flash_base": "0x08000000",
+  "daisy_initial_stack": "0x20020000",
+  "daisy_reset_vector": "0x80009f1",
+  "protocol_version": 1,
+  "audio_outputs": {
+    "left": "commanded frequency",
+    "right": "min(2 * commanded frequency, 20000 Hz)",
+    "waveform_level_gate": "shared across both test tones"
+  },
+  "validation": {
+    "crc_reference_and_single_bit_corruption_checks": "passed",
+    "all_64_pitch_frequencies_match_note_formula": "passed",
+    "clock_and_uart_pin_assignments": "passed",
+    "daisy_flash_bounds_and_reset_vectors": "passed",
+    "hardware_control_link": "v1 switch control confirmed by the user on physical boards 2026-11-29 (LEDR9 on, audible switch control on both channels)",
+    "hardware_midi_input": "not tested on physical boards",
+    "fpga_synthesis_fit_assembly": "passed, MAX 10 10M50DAF484C7G, MIDI + bootloader build 2026-11-29",
+    "fpga_resources": "1868 logic elements; 670 registers; 74 pins",
+    "fpga_setup_slack_ns": 6.527,
+    "fpga_hold_slack_ns": 0.147,
+    "fitted_pin_report_matches_uart_midi_and_clock": "passed",
+    "ghdl_benches": "passed (8): controller protocol/retries, UART/debounce/errors, initial mute/reset, MIDI parser, MIDI controller override, MIDI top level, bootloader controller, bootloader top level",
+    "native_daisy_protocol_and_watchdog_tests": "passed: CRC, golden frames incl. opcode 05 BOOT command/ACK, value rejection, receiver resync/timeout, 110/220, 440/880, 20 kHz cap, 48000-sample phase counts",
+    "daisy_library_and_application_layout": {
+      "struct daisy::Pin": 8,
+      "class daisy::DaisySeed": 172
+    },
+    "daisy_library_objects_checked": 198,
+    "daisy_enum_abi": "int-sized enums in all 200 objects (198 library + 2 application)",
+    "hardware_bootloader_handoff": "not tested on physical boards; relies on the Seed's PG3->BOOT0 circuit used by libDaisy",
+    "daisy_bootloader_call_linked": "System::ResetToBootloader present with one call site"
+  },
+  "files": {
+    "DaisySeed3_FpgaControl.bin": {
+      "bytes": 60160,
+      "sha256": "e0e8439113abe6517d4db706da1b5d6261204a0f1d58840e131eeb03a5d9753b"
+    },
+    "DaisySeed3_FpgaControl.elf": {
+      "bytes": 124552,
+      "sha256": "3941e5319df10b1845b4cd09000c481f592ff6a6666308255c9db9dabb8caa2b"
+    },
+    "DE10Lite_Seed3Control.pof": {
+      "bytes": 1450252,
+      "sha256": "ffab7cce5045f4981045c1b6cee0614114c32c8884dbfee29e43c0516c584421"
+    },
+    "DE10Lite_Seed3Control.sof": {
+      "bytes": 3216588,
+      "sha256": "1cb3e1a3ac95a96277d4ebac456d713f2e4531b961ba18ba501ac28119664951"
+    },
+    "v1_switch_only/DaisySeed3_FpgaControl.bin": {
+      "bytes": 59688,
+      "sha256": "22e094f32dc86eeb104b0153f50eb7ed601a7ad23326c5609cb1611333f7bcc4"
+    },
+    "v1_switch_only/DaisySeed3_FpgaControl.elf": {
+      "bytes": 123316,
+      "sha256": "e69cac0af9f333c7214a192fa83c6353330060ea10c6b2a52120b5a57a148e9f"
+    },
+    "v1_switch_only/DE10Lite_Seed3Control.pof": {
+      "bytes": 1450252,
+      "sha256": "9fdf41a66299192044688b83dd8ac5eed83b4c85cf27b45a8d44aa4e744c66d8"
+    },
+    "v1_switch_only/DE10Lite_Seed3Control.sof": {
+      "bytes": 3216588,
+      "sha256": "86ae9e83367b637f59810c870f1fa41aa122d381d4041c51d1bad05f05bfb8b4"
+    }
+  },
+  "bootloader_handoff": {
+    "command": "opcode 05, value 0x544F4F42 ('BOOT'); golden a5 5a 01 00 05 42 4f 4f 54 77",
+    "fpga_trigger": "KEY1 held 3 s with SW9 up (muted); one request per hold",
+    "after_ack": "FPGA transmits nothing until KEY0/power-on; HEX5..HEX3 show dFU",
+    "daisy_action": "gate 0, ACK, 150 ms fade, StopAudio, System::ResetToBootloader(STM) -> STM32 USB DFU",
+    "older_firmware": "error reply FF makes the FPGA resume with a full state burst"
+  }
+}

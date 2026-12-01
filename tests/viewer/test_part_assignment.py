@@ -39,6 +39,7 @@ class PartAssignmentTest(unittest.TestCase):
                    (cright, (5, -2), (5, -4), "+")]
         self.original = Layout(
             symbols=symbols, positions={part.name: a for part, a, *_ in symbols}, pin_grid=1,
+            locked_parts=frozenset({"Rleft", "Rright"}),
             wires={"left": [((2, -2), (13, -2))],
                    "return_left": [((2, -4), (13, -4))],
                    "right": [((5, -2), (16, -2))],
@@ -54,20 +55,23 @@ class PartAssignmentTest(unittest.TestCase):
         self.view.deleteLater()
         self.app.processEvents()
 
-    def assert_nearby_assignments(self):
+    def assert_nearby_assignments(self, *, fixed=True):
         drawing = self.view.layout
-        self.assertEqual(drawing.positions["Cleft"], (5, -2))
-        self.assertEqual(drawing.positions["Cright"], (13, -2))
         self.assertEqual(drawing.symbols[:2], self.original.symbols[:2])
-        self.assertEqual(sorted((a, b) for _, a, b, _ in drawing.symbols),
-                         sorted((a, b) for _, a, b, _ in self.original.symbols))
+        if fixed:
+            self.assertEqual(drawing.positions["Cleft"], (5, -2))
+            self.assertEqual(drawing.positions["Cright"], (13, -2))
+            self.assertEqual(sorted((a, b) for _, a, b, _ in drawing.symbols),
+                             sorted((a, b) for _, a, b, _ in self.original.symbols))
+        else:
+            self.assertLess(drawing.positions["Cleft"][0], drawing.positions["Cright"][0])
         self.assertEqual([part for part, *_ in drawing.symbols], self.circuit.components)
         self.assertTrue(preserves_nets(self.circuit, drawing))
         self.assertLess(wire_length(drawing), wire_length(self.original) / 2)
         contacts = {part.name: list(routed_pins(symbol, drawing.rotations.get(part.name, 0), 1))
                     for symbol in drawing.symbols for part in [symbol[0]]}
-        self.assertEqual(contacts["Cleft"], [("left", (5, -2)), ("return_left", (5, -4))])
-        self.assertEqual(contacts["Cright"], [("right", (13, -2)), ("return_right", (13, -4))])
+        self.assertEqual([net for net, _ in contacts["Cleft"]], ["left", "return_left"])
+        self.assertEqual([net for net, _ in contacts["Cright"]], ["right", "return_right"])
         captions = {item.data(1): item.text() for item in self.view.captions
                     if item.data(0) == "component"}
         self.assertIn("Cleft", captions["Cleft"])
@@ -75,7 +79,7 @@ class PartAssignmentTest(unittest.TestCase):
 
     def test_optimize_reassigns_identities_and_is_one_undo_step(self):
         self.view.optimize_wiring()
-        self.assert_nearby_assignments()
+        self.assert_nearby_assignments(fixed=False)
         self.view.undo()
         self.assertEqual(self.view.layout, self.original)
 
@@ -103,7 +107,7 @@ class PartAssignmentTest(unittest.TestCase):
         valid = reroute_perfboard(self.circuit, self.original)
         self.assertTrue(preserves_nets(self.circuit, valid))
         self.view.draw(self.circuit, layout=valid)
-        with patch("circuitlab.viewer.schematic.optimize_board_wiring", side_effect=lambda _, drawing, **kw: drawing):
+        with patch("circuitlab.viewer.schematic.optimize_board_placement", side_effect=lambda _, drawing, **kw: drawing):
             self.view.optimize_wiring()
         self.assertEqual(self.view.layout, valid)
         self.assertTrue(preserves_nets(self.circuit, self.view.layout))

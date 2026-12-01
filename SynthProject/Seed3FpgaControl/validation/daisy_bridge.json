@@ -1,0 +1,49 @@
+{
+  "firmware": "C:\\Users\\barteltc\\Documents\\Codex\\Object-Oriented-Circuits\\SynthProject\\Seed3FpgaControl\\daisy\\firmware\\Seed3FpgaControl.bin",
+  "bytes": 57892,
+  "initial_msp": "0x20020000",
+  "reset_vector": "0x8000679",
+  "flags": "0x5000400",
+  "layouts": {
+    "library": {
+      "struct daisy::Pin": 8,
+      "class daisy::DaisySeed": 172
+    },
+    "application": {
+      "struct daisy::Pin": 8,
+      "class daisy::DaisySeed": 172
+    }
+  },
+  "library_objects_checked": 198,
+  "application_enum_tag": 2,
+  "application_fp_tag": 8,
+  "application_vfp_args_tag": 1,
+  "source": "FPGA PCM received on SAI2 B; no Daisy oscillator generation",
+  "clock": "Daisy master SAI2 B, shared PLL3 with onboard SAI1",
+  "routing": "in2/3->out0/1; ADCin0/1->out2/3; unity plus100ms gate; watchdog1s; DFUopcode05 preserved",
+  "native_tests": [
+    "protocol_test PASS",
+    "bridge_test PASS"
+  ],
+  "SHA256": {
+    "Seed3FpgaControl.bin": "536cbbb59c1831f98a4aa717e0b8c4bd19c3c399758ac053f7672f88a04c5d39",
+    "Seed3FpgaControl.elf": "9999667e4e8841b7f6bf896199eddfbd9b5ccfbdda702cea6813ba3248a18f65",
+    "Seed3FpgaControl.map": "5330be16e305710ff3a4964ed738f706c12222286919cff50848de7bdb9fe980"
+  },
+  "clock_GPIO_qualification": {
+    "output_speed": "HIGH / OSPEEDR=10",
+    "pins": [
+      "PA1 MCLK/physical31",
+      "PA2 SCK/physical35",
+      "PG9 FS/physical34",
+      "PD11 SD_A/physical33"
+    ],
+    "other_GPIO_fields": "AF/MODER/PUPDR/OTYPER unchanged; PA0 receiver speed unchanged",
+    "compensation": "CSI CSIRDY + SYSCFG automatic codes (CCCSR.CS=0), HAL_EnableCompensationCell and CCCSR.READY; one shared10ms timeout; failedready leavesUARTavailable anddoesnotstartaudio",
+    "supply_mode": "Default hw.Init(false):400MHz,VOS1",
+    "datasheet_assumptions": "FSvalid<=20ns atOSPEEDR10,CL<=30pF,measurement0.5VDD; qualifieddevicevoltagerangeandIOcompensationrequired",
+    "hardware_status": "External PCM stream, wireload/skew and compensationready have not been measured on physicalhardware",
+    "reference": "https://www.st.com/resource/en/datasheet/stm32h750vb.pdf",
+    "independent_review": "keyboard_power_review checked local HAL/macros/source; no source-level issue found"
+  }
+}

@@ -1,0 +1,10 @@
+/daisy/build/
+/daisy/libDaisy/
+/fpga/db/
+/fpga/incremental_db/
+/fpga/build/
+/fpga/sim/work/
+/fpga/output_files/
+/fpga/Seed3FpgaControl.qws
+/daisy/firmware/
+__pycache__/

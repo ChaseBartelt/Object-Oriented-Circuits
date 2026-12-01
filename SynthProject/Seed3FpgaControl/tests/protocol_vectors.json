@@ -1,0 +1,66 @@
+[
+  {
+    "name": "frequency_110",
+    "sequence": 0,
+    "opcode": 1,
+    "value": 110,
+    "command_hex": "a5 5a 01 00 01 6e 00 00 00 2c",
+    "ack_hex": "a5 5a 01 00 81 6e 00 00 00 bb"
+  },
+  {
+    "name": "waveform_sine",
+    "sequence": 1,
+    "opcode": 2,
+    "value": 0,
+    "command_hex": "a5 5a 01 01 02 00 00 00 00 32",
+    "ack_hex": "a5 5a 01 01 82 00 00 00 00 a5"
+  },
+  {
+    "name": "amplitude_25_percent",
+    "sequence": 2,
+    "opcode": 3,
+    "value": 250,
+    "command_hex": "a5 5a 01 02 03 fa 00 00 00 b4",
+    "ack_hex": "a5 5a 01 02 83 fa 00 00 00 23"
+  },
+  {
+    "name": "gate_on",
+    "sequence": 3,
+    "opcode": 4,
+    "value": 1,
+    "command_hex": "a5 5a 01 03 04 01 00 00 00 3d",
+    "ack_hex": "a5 5a 01 03 84 01 00 00 00 aa"
+  },
+  {
+    "name": "gate_off_sequence_wrap",
+    "sequence": 255,
+    "opcode": 4,
+    "value": 0,
+    "command_hex": "a5 5a 01 ff 04 00 00 00 00 ff",
+    "ack_hex": "a5 5a 01 ff 84 00 00 00 00 68"
+  },
+  {
+    "name": "frequency_20000",
+    "sequence": 254,
+    "opcode": 1,
+    "value": 20000,
+    "command_hex": "a5 5a 01 fe 01 20 4e 00 00 5f",
+    "ack_hex": "a5 5a 01 fe 81 20 4e 00 00 c8"
+  },
+  {
+    "name": "amplitude_50_percent",
+    "sequence": 128,
+    "opcode": 3,
+    "value": 500,
+    "command_hex": "a5 5a 01 80 03 f4 01 00 00 a5",
+    "ack_hex": "a5 5a 01 80 83 f4 01 00 00 32"
+  },
+  {
+    "name": "enter_bootloader_BOOT",
+    "sequence": 0,
+    "opcode": 5,
+    "value": 1414483778,
+    "command_hex": "a5 5a 01 00 05 42 4f 4f 54 77",
+    "ack_hex": "a5 5a 01 00 85 42 4f 4f 54 e0"
+  }
+]

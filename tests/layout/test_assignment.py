@@ -129,6 +129,37 @@ class PartAssignmentTest(unittest.TestCase):
         self.assertEqual(assigned.wires, hidden.wires)
         self.assertEqual(original.positions["C0"], (13, -2))
 
+    def test_locked_identity_and_its_physical_slot_stay_out_of_global_matching(self):
+        circuit, original = self.board()
+        symbols = [(part, (3, -8), (3, -10), top) if part.name == "C1" else (part, a, b, top)
+                   for part, a, b, top in original.symbols]
+        original = replace(original, symbols=symbols,
+                           positions={part.name: a for part, a, *_ in symbols},
+                           rotations={"C1": 1}, locked_parts=frozenset({"C1"}))
+        before = pack_layout(original)
+        locked = next(symbol for symbol in original.symbols if symbol[0].name == "C1")
+        assigned = assign_interchangeable_parts(circuit, original)
+        self.assertIsNot(assigned, original)
+        self.assertEqual(next(symbol for symbol in assigned.symbols if symbol[0].name == "C1"), locked)
+        self.assertEqual(assigned.rotations["C1"], 1)
+        self.assertEqual(assigned.locked_parts, original.locked_parts)
+        self.assertEqual(assigned.positions["C0"], (11, -2))
+        self.assertEqual(assigned.positions["C2"], (17, -2))
+        self.assertTrue(all((a, b) != locked[1:3] for part, a, b, _ in assigned.symbols if part.name != "C1"))
+        self.assertEqual(pack_layout(original), before)
+
+    def test_locked_nonpolar_part_cannot_reverse_or_trade_its_slot(self):
+        circuit, original = self.board(2)
+        symbols = [(part, (5, -4), (5, -2), top) if part.name == "C0"
+                   else (part, (13, -2), (13, -4), top) if part.name == "C1"
+                   else (part, a, b, top) for part, a, b, top in original.symbols]
+        original = replace(original, symbols=symbols, positions={part.name: a for part, a, *_ in symbols})
+        self.assertIsNot(assign_interchangeable_parts(circuit, original), original)
+        locked = replace(original, locked_parts=frozenset({"C0"}))
+        self.assertIs(assign_interchangeable_parts(circuit, locked), locked)
+        all_locked = replace(original, locked_parts=frozenset({"C0", "C1"}))
+        self.assertIs(assign_interchangeable_parts(circuit, all_locked), all_locked)
+
 
 if __name__ == "__main__":
     unittest.main()

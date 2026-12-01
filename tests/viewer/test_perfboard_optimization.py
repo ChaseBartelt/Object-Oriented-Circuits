@@ -35,7 +35,8 @@ class PerfboardOptimizationTest(unittest.TestCase):
         symbols = [(left, (1, -7), (3, -7), "+"), (right, (13, -7), (15, -7), "+"),
                    (top, (7, -1), (7, -3), "+"), (bottom, (7, -11), (7, -13), "+")]
         self.original = Layout(symbols=symbols, positions={part.name: a for part, a, *_ in symbols}, pin_grid=1,
-                               wires={"a": [((3, -7), (13, -7))], "b": [((7, -3), (7, -11))]})
+                               wires={"a": [((3, -7), (13, -7))], "b": [((7, -3), (7, -11))]},
+                               locked_parts=frozenset(part.name for part in self.circuit.components))
         mark_crossings(self.original)
         self.assertTrue(preserves_nets(self.circuit, self.original))
         self.assertEqual(crossing_count(self.original), 1)

@@ -86,6 +86,43 @@ class CompactLabelPersistenceTest(unittest.TestCase):
                 record = {**pack_layout(self.drawing), "compact_labels": value}
                 self.assertIsNone(restore_layout(record, self.circuit, ()))
 
+    def test_locked_parts_round_trip_with_coordinates_rotation_and_hidden_wiring(self):
+        rotated = move_symbol(self.circuit, self.drawing, "R1", (0, 0), rotate=1)
+        self.assertIsNotNone(rotated)
+        locked = replace(rotated, locked_parts=frozenset({"R1", "C1"}))
+        reference = {part.name: (a, b, locked.rotations.get(part.name, 0))
+                     for part, a, b, _ in locked.symbols}
+        for drawing in (locked, replace(locked, wires_visible=False, wiring_positions=reference)):
+            with self.subTest(visible=drawing.wires_visible):
+                record = json.loads(json.dumps(pack_layout(drawing)))
+                self.assertEqual(record["locked_parts"], ["C1", "R1"])
+                restored = restore_layout(record, self.circuit, ())
+                self.assertIsNotNone(restored)
+                self.assertEqual(restored.locked_parts, drawing.locked_parts)
+                self.assertIsInstance(restored.locked_parts, frozenset)
+                self.assertEqual(restored.symbols, drawing.symbols)
+                self.assertEqual(restored.rotations, drawing.rotations)
+                self.assertEqual(restored.wires_visible, drawing.wires_visible)
+
+    def test_old_records_default_to_no_locked_parts_and_invalid_locks_are_rejected(self):
+        record = pack_layout(self.drawing)
+        self.assertNotIn("locked_parts", record)
+        restored = restore_layout(record, self.circuit, ())
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.locked_parts, frozenset())
+        for value in (None, "R1", {}, (), 1, [1], [["R1"]], ["missing"]):
+            with self.subTest(value=value):
+                self.assertIsNone(restore_layout({**record, "locked_parts": value}, self.circuit, ()))
+
+    def test_reusable_layout_maps_locked_source_identities_to_the_current_instance(self):
+        drawing = replace(self.drawing, locked_parts=frozenset({"R1"}))
+        instance = compile_circuit("R2(1k) between(x,y);\nC2(1u) between(y,0);", render_only=True)
+        rebound = rebind_layout(drawing, self.circuit, instance,
+                                (("a", "x"), ("b", "y"), ("0", "0")), ())
+        self.assertIsNotNone(rebound)
+        self.assertEqual(rebound.locked_parts, frozenset({"R2"}))
+        self.assertEqual(drawing.locked_parts, frozenset({"R1"}))
+
 
 class UndersideWirePersistenceTest(unittest.TestCase):
     def setUp(self):
@@ -182,6 +219,104 @@ class UndersideWirePersistenceTest(unittest.TestCase):
                 self.assertEqual(restored.wires["0"], [((2, 0), (4, 0))])
                 self.assertEqual(restored.underside_wires,
                                  {} if edge[0] == (4, 0) else {"0": [((2, 0), (4, 0))]})
+
+
+class HiddenWirePersistenceTest(unittest.TestCase):
+    def setUp(self):
+        self.circuit = compile_circuit("R1(1k) between(a,b);\nC1(1u) between(b,0);", render_only=True)
+        resistor, capacitor = self.circuit.components
+        self.drawing = Layout(
+            symbols=[(resistor, (0, 0), (2, 0), "+"), (capacitor, (4, 0), (6, 0), "+")],
+            positions={"R1": (0, 0), "C1": (4, 0)},
+            wires={"b": [((2, 0), (4, 0))]},
+        )
+        self.hidden = {"b": [((2.5, 0), (3.5, 0))]}
+
+    def test_selective_hidden_routes_round_trip_without_changing_union_or_faces(self):
+        for source in ("", "perf[A-R,1-24];\n"):
+            with self.subTest(perfboard=bool(source)):
+                circuit = compile_circuit(source + "R1(1k) between(a,b);\nC1(1u) between(b,0);", render_only=True)
+                drawing = replace(self.drawing, hidden_wires=self.hidden,
+                                  underside_wires={"b": [((2, 0), (4, 0))]})
+                restored = restore_layout(json.loads(json.dumps(pack_layout(drawing))), circuit, ())
+                self.assertIsNotNone(restored)
+                self.assertEqual(restored.hidden_wires, self.hidden)
+                self.assertEqual(restored.underside_wires, drawing.underside_wires)
+                self.assertEqual(restored.wires, drawing.wires)
+
+    def test_old_records_default_to_no_selectively_hidden_routes(self):
+        record = pack_layout(self.drawing)
+        self.assertNotIn("hidden_wires", record)
+        restored = restore_layout(record, self.circuit, ())
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.hidden_wires, {})
+
+    def test_remove_all_mode_retains_selective_metadata_and_validates_it(self):
+        reference = {part.name: (a, b, 0) for part, a, b, _ in self.drawing.symbols}
+        drawing = replace(self.drawing, wires_visible=False, wiring_positions=reference,
+                          hidden_wires=self.hidden)
+        record = json.loads(json.dumps(pack_layout(drawing)))
+        restored = restore_layout(record, self.circuit, ())
+        self.assertIsNotNone(restored)
+        self.assertFalse(restored.wires_visible)
+        self.assertEqual(restored.hidden_wires, self.hidden)
+        self.assertEqual(restored.wires, drawing.wires)
+        record["hidden_wires"] = {"b": [[(1, 0), (3, 0)]]}
+        self.assertIsNone(restore_layout(record, self.circuit, ()))
+
+    def test_selective_hidden_spans_can_cover_fragmented_union_routes(self):
+        drawing = replace(self.drawing, hidden_wires=self.hidden,
+                          wires={"b": [((2, 0), (3, 0)), ((3, 0), (4, 0))]})
+        restored = restore_layout(pack_layout(drawing), self.circuit, ())
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.hidden_wires, self.hidden)
+
+    def test_reusable_layout_maps_selectively_hidden_net_names(self):
+        drawing = replace(self.drawing, hidden_wires=self.hidden)
+        instance = compile_circuit("R2(1k) between(x,y);\nC2(1u) between(y,0);", render_only=True)
+        rebound = rebind_layout(drawing, self.circuit, instance,
+                                (("a", "x"), ("b", "y"), ("0", "0")), ())
+        self.assertIsNotNone(rebound)
+        self.assertEqual(rebound.hidden_wires, {"y": self.hidden["b"]})
+        self.assertEqual(drawing.hidden_wires, self.hidden)
+
+    def test_malformed_hidden_containers_or_net_names_are_rejected(self):
+        for value in (None, [], "b", {"missing": []}, {1: []}, {"a": self.hidden["b"]},
+                      {"b": None}, {"b": ()}, {"b": {}}, {"b": "wire"}):
+            with self.subTest(value=value):
+                record = {**pack_layout(self.drawing), "hidden_wires": value}
+                self.assertIsNone(restore_layout(record, self.circuit, ()))
+
+    def test_malformed_duplicate_or_out_of_union_hidden_edges_are_rejected(self):
+        edge = self.hidden["b"][0]
+        for rows in ([edge, edge], [edge, tuple(reversed(edge))], [[(3, 0), (3, 0)]],
+                     [[(True, 0), (3, 0)]], [[(float("nan"), 0), (3, 0)]],
+                     [[(2, 0), (float("inf"), 0)]], [[(2,), (3, 0)]], [[(2, 0)]], ["wire"],
+                     [[(1, 0), (3, 0)]], [[(2, 1), (4, 1)]]):
+            with self.subTest(rows=rows):
+                record = {**pack_layout(self.drawing), "hidden_wires": {"b": rows}}
+                self.assertIsNone(restore_layout(record, self.circuit, ()))
+
+    def test_legacy_ground_repair_clips_selective_visibility_to_surviving_routes(self):
+        circuit = compile_circuit("R1(1k) between(a,0);", render_only=True)
+        resistor = circuit.components[0]
+        drawing = Layout(symbols=[(resistor, (0, 0), (2, 0), "+")], positions={"R1": (0, 0)},
+                         grounds=[(4, 0)], boundary={"0": (6, 0)},
+                         wires={"0": [((2, 0), (4, 0)), ((4, 0), (6, 0))]},
+                         hidden_wires={"0": [((3, 0), (6, 0))]})
+        restored = restore_layout(pack_layout(drawing), circuit, ("0",))
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.wires["0"], [((2, 0), (4, 0))])
+        self.assertEqual(restored.hidden_wires, {"0": [((3, 0), (4, 0))]})
+
+    def test_hiding_a_foreign_contact_does_not_make_an_invalid_electrical_layout_valid(self):
+        circuit = compile_circuit("R1(1k) between(a,b);\nC1(1u) between(b,0);\nR3(1k) between(x,y);",
+                                  render_only=True)
+        third = circuit.components[-1]
+        drawing = replace(self.drawing, hidden_wires=self.hidden,
+                          symbols=[*self.drawing.symbols, (third, (3, 0), (3, -2), "+")],
+                          positions={**self.drawing.positions, third.name: (3, 0)})
+        self.assertIsNone(restore_layout(pack_layout(drawing), circuit, ()))
 
 
 class WireVisibilityPersistenceTest(unittest.TestCase):
