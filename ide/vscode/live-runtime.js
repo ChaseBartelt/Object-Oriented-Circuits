@@ -2,7 +2,7 @@
 // Track every disposable created during activation so a failed swap can clean up completely
 // and reactivate the previous known-good runtime with the shared schematic connections intact.
 const vm = require("node:vm");
-const FILES = ["runtime.js", "structure.js", "hover-client.js"];
+const FILES = ["runtime.js", "structure.js", "hover-client.js", "language-features.js"];
 
 // Validate the supported bundle API and required files before constructing executable modules.
 function compile(bundle) {

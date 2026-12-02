@@ -2,7 +2,7 @@
   "name": "ooc-language",
   "displayName": "Object-Oriented Circuits",
   "description": "Edit, navigate, and check Object-Oriented Circuits (.ckt) files.",
-  "version": "0.8.15",
+  "version": "0.8.16",
   "publisher": "echoingfarts",
   "license": "MIT",
   "engines": { "vscode": "^1.90.0" },
@@ -194,6 +194,18 @@
         "ooc.hoverPreviews": {
           "type": "boolean", "default": true,
           "description": "Show gate/chip pin diagrams and highlighted wire previews on hover using the local OOC compiler."
+        },
+        "ooc.liveDiagnostics": {
+          "type": "boolean", "default": true, "scope": "resource",
+          "description": "Check unsaved OOC source in the background and show compiler errors and Quick Fixes without running the simulation."
+        },
+        "ooc.diagnosticsDelay": {
+          "type": "integer", "default": 600, "minimum": 150, "maximum": 10000, "scope": "resource",
+          "description": "Idle time in milliseconds before checking edited OOC source."
+        },
+        "ooc.diagnosticsTimeout": {
+          "type": "integer", "default": 15, "minimum": 2, "maximum": 120, "scope": "resource",
+          "description": "Maximum background check duration in seconds. Timed-out checks stop without blocking editing or simulation."
         },
         "ooc.projectRoot": {
           "type": "string",

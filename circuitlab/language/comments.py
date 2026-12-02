@@ -22,9 +22,11 @@ _IN_ARM = re.compile(rf'{_STRING}|(?P<comment>{_BLOCK}|//[^\r\n]*)|(?P<brace>[{{
 _NOT_NEWLINE = re.compile(r"[^\r\n]")
 
 
-def mask_comments(source):
+def mask_comments(source, *, spans=None):
     """Replace comment characters with spaces, preserving strings and newlines."""
     def mask(match):
+        if spans is not None and match["comment"] is not None:
+            spans.append((match.start(), match.end()))
         return _NOT_NEWLINE.sub(" ", match[0]) if match["comment"] is not None else match[0]
 
     if ARM_ROM.search(source) is None:

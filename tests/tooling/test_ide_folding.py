@@ -38,6 +38,7 @@ const vscode = {
     SymbolKind: new Proxy({}, {get: (_, name) => name}),
     DecorationRangeBehavior: {ClosedClosed: 0},
     FoldingRangeKind: {Region: 'region', Comment: 'comment', Imports: 'imports'},
+    CodeActionKind: {QuickFix: 'quickfix'},
     Range: class { constructor(start, end) { this.start = start; this.end = end; } },
     FoldingRange: class { constructor(start, end, kind) { Object.assign(this, {start, end, kind}); } },
     window: {
@@ -50,13 +51,16 @@ const vscode = {
         createOutputChannel: () => ({appendLine() {}}),
     },
     workspace: {
-        isTrusted: false, onDidChangeTextDocument: event, onDidOpenTextDocument: event,
+        isTrusted: false, textDocuments: [], onDidChangeTextDocument: event, onDidOpenTextDocument: event,
+        onDidGrantWorkspaceTrust: event, onDidChangeConfiguration: event,
+        createFileSystemWatcher: () => ({dispose() {}, onDidChange: event, onDidCreate: event, onDidDelete: event}),
         onDidSaveTextDocument: event, onDidCloseTextDocument: event,
         getConfiguration: () => ({get: (_, fallback) => fallback}),
     },
     languages: {
         createDiagnosticCollection: disposable,
         registerHoverProvider: event,
+        registerCompletionItemProvider: event, registerSignatureHelpProvider: event, registerCodeActionsProvider: event,
         registerDocumentSymbolProvider: event,
         registerDefinitionProvider: event,
         registerFoldingRangeProvider(_, provider) { providers.folds = provider; return disposable(); },

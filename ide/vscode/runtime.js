@@ -8,6 +8,7 @@ const path = require("node:path");
 const vscode = require("vscode");
 const { analyzeSource, maskComments } = require("./structure");
 const { HoverClient } = require("./hover-client");
+const { registerLanguageFeatures } = require("./language-features");
 
 const language = { language: "ooc" };
 const methodKinds = new Set(["circuit", "chip", "gate", "series", "parallel"]);
@@ -403,6 +404,7 @@ function activate(context, shared = {}) {
     }
 
     const output = shared.output || vscode.window.createOutputChannel("OOC");
+    registerLanguageFeatures(vscode, context, { runtime, output });
     for (const child of schematicWindows.values()) attachSchematicEdits(child, output);
     const diagnostics = vscode.languages.createDiagnosticCollection("ooc");
     let latestRun = 0;
@@ -550,6 +552,9 @@ function activate(context, shared = {}) {
             },
         }),
         vscode.workspace.onDidCloseTextDocument((document) => diagnostics.delete(document.uri)),
+        vscode.workspace.onDidChangeTextDocument(event => {
+            if (event.document.languageId === "ooc" || /\.(ckt|txt)$/i.test(event.document.uri.fsPath)) diagnostics.clear();
+        }),
         vscode.commands.registerCommand("ooc.check", () => runCircuit("check")),
         vscode.commands.registerCommand("ooc.solve", () => runCircuit("solve")),
         vscode.commands.registerCommand("ooc.openSchematic", () => runCircuit("open")),

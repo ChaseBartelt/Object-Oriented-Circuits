@@ -17,7 +17,7 @@ EXTENSION = Path(__file__).resolve().parent
 REPO = EXTENSION.parents[1]
 VSIX_SCHEMA = "http://schemas.microsoft.com/developer/vsx-schema/2011"
 CONTENT_SCHEMA = "http://schemas.openxmlformats.org/package/2006/content-types"
-RUNTIME_FILES = ("runtime.js", "structure.js", "hover-client.js")
+RUNTIME_FILES = ("runtime.js", "structure.js", "hover-client.js", "language-features.js")
 
 
 # Hash loader/editor-registration assets separately from replaceable runtime files.
@@ -103,6 +103,7 @@ def build(output):
         "runtime.js": EXTENSION / "runtime.js",
         "live-runtime.js": EXTENSION / "live-runtime.js",
         "hover-client.js": EXTENSION / "hover-client.js",
+        "language-features.js": EXTENSION / "language-features.js",
         "local-updates.js": EXTENSION / "local-updates.js",
         "installed-updates.js": EXTENSION / "installed-updates.js",
         "structure.js": EXTENSION / "structure.js",
