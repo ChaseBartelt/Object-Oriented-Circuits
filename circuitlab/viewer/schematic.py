@@ -52,7 +52,7 @@ from circuitlab.layout.perfboard import (
     TWO_TERMINAL, excluded_parts, move_perfboard_parts, perfboard_issues, perfboard_layout, reroute_perfboard,
     resize_perfboard_parts, rotate_perfboard_parts, valid_perfboard_layout,
 )
-from circuitlab.layout.route_quality import crossing_count, wire_length
+from circuitlab.layout.route_quality import crossing_count, drawing_quality, wire_length
 from circuitlab.layout.routing import fast_layout, schematic_layout
 from circuitlab.layout.shorten import optimize_layout, refine_automatic_layout
 from circuitlab.layout.stage_selection import local_stage_selection
@@ -83,6 +83,9 @@ SWITCH_HIT_MARGIN = 8
 COMPACT_LABEL_SIZE = 9
 COPPER = QColor("#96571f")
 
+# A second candidate drawing replaces the first only when its quality score is this much lower.
+BETTER_DRAWING = 0.95
+
 # Grid appearance. Movement spacing and magnet strength are in snapping.py.
 GRID_MAJOR_STEPS = 2      # Number of snap intervals per darker square.
 GRID_MAJOR_COLOR = "#c4d0da"
@@ -95,20 +98,42 @@ def build_schematic_layout(circuit, mode, boundary=(), *, nested=False):
     labels = component_labels(circuit)
     if circuit.perfboard is not None and not nested and not boundary:
         return perfboard_layout(circuit, labels, editable=True)
+    alternatives = []
     if mode == "labeled":
         layout = labeled(circuit, labels)
     elif nested or boundary:
         layout = fast_layout(circuit, labels, boundary=boundary)
     else:
-        layout = schematic_layout(circuit, labels, mode)
-    layout = align_layout(
-        circuit, layout, GRID_STEP, prune_cycles=True, keep_package_clearance=True,
-    ) or layout
-    if mode == "auto":
-        layout = refine_automatic_layout(circuit, layout)
-    elif layout.pin_grid:
-        layout = shorten_symbol_leads(circuit, layout)
-    return clear_ground_marks(circuit, layout, grid=GRID_STEP, face_leads=mode == "auto")
+        layout = schematic_layout(circuit, labels, mode, alternatives)
+
+    def finish(layout):
+        layout = align_layout(
+            circuit, layout, GRID_STEP, prune_cycles=True, keep_package_clearance=True,
+        ) or layout
+        if mode == "auto":
+            layout = refine_automatic_layout(circuit, layout)
+        elif layout.pin_grid:
+            layout = shorten_symbol_leads(circuit, layout)
+        return clear_ground_marks(circuit, layout, grid=GRID_STEP, face_leads=mode == "auto")
+
+    best = finish(layout)
+    # Judge whole finished drawings, not the generator that happened to be tried first.
+    for kind, build in sorted(alternatives, key=lambda item: item[0] != "fallback"):
+        if kind == "fallback" and best.pin_grid:
+            continue
+        try:
+            other = build()
+            other = finish(other) if other is not None and preserves_nets(circuit, other) else None
+        except CircuitError:
+            other = None
+        if other is None or not preserves_nets(circuit, other):
+            continue
+        if bool(other.pin_grid) != bool(best.pin_grid):
+            # A drawing on the grid always beats one that could not be snapped to it.
+            best = other if other.pin_grid else best
+        elif kind == "rival" and drawing_quality(other) < BETTER_DRAWING * drawing_quality(best):
+            best = other
+    return best
 
 
 def point(p):
@@ -1636,7 +1661,15 @@ class SchematicView(QGraphicsView):
             if best is not None and bodies > best[0]:
                 continue
             collisions = sum(bounds.intersects(rect) for rect in obstacles)
-            collisions += sum(other.data(0) == "wire" for other in self.scene().items(bounds))
+            # Only wires count, so run Qt's exact shape test on wires alone; a plain
+            # items(bounds) builds shape() for every perfboard hole under the caption.
+            area = QPainterPath()
+            area.addRect(bounds)
+            collisions += sum(
+                other.data(0) == "wire"
+                and other.collidesWithPath(other.mapFromScene(area), Qt.ItemSelectionMode.IntersectsItemShape)
+                for other in self.scene().items(bounds, Qt.ItemSelectionMode.IntersectsItemBoundingRect)
+            )
             if not bodies and not collisions:
                 return item
             score = bodies, collisions

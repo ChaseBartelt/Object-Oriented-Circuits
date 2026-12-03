@@ -215,7 +215,9 @@ class ViewerWindow(QMainWindow):
         view.addAction("Gate Layouts…", lambda: self.edit_gate_layouts())
         view.addAction("Chip & Circuit Layouts…", lambda: self.edit_device_layouts())
         view.addAction("Optimize wiring", self.schematic.optimize_wiring)
-        compile_action = self.menuBar().addMenu("&Circuit").addAction("&Compile / Solve", self.compile_source)
+        circuit_menu = self.menuBar().addMenu("&Circuit")
+        compile_action = circuit_menu.addAction("&Compile / Solve", self.compile_source)
+        circuit_menu.addAction("&Frequency sweep (Bode)…", self.scope.open_frequency_sweep)
         compile_action.setShortcuts([QKeySequence("Ctrl+Return"), QKeySequence("Ctrl+Enter")])
 
     def open_from_editor(self, filename, *, activate=True):
@@ -315,7 +317,9 @@ class ViewerWindow(QMainWindow):
                 self.session.issues.append(issue_for(error))
             self.scope_sidebar.set_circuit(self.session.drawing, preserve_state=preserve_scope)
         elif preserve_scope:
-            self.scope_sidebar.set_circuit(None)
+            # A live edit that failed to compile parks the scope on its last good run
+            # (it parks only when a simulation exists); an empty source still clears it.
+            self.scope_sidebar.set_circuit(None, preserve_state=bool(self.session.issues))
         if prepared is None or self.session.interface_preview:
             self.update_digital()
         else:
@@ -518,6 +522,20 @@ class ViewerWindow(QMainWindow):
         self.analysis_window.activateWindow()
 
     def probe(self, kind, name):
+        # Oscilloscope probe mode (⋯ › Probe a wire): one wire or pin click selects that net
+        # on the active channel. Pin captions already carry their net (pins maps net → label).
+        if kind in {"node", "pin"} and self.scope.probe_armed and self.scope.isVisible():
+            label = self.scope.probe_label()
+            routed = self.scope.probe_net(name)
+            self.scope.disarm_probe()
+            if routed:
+                # Stay on the schematic beside the scope that was just probed: a named pin
+                # would otherwise switch to the Results page and hide the scope.
+                self.status.setText(f"{probe_text(self.solution, 'node', name)} · {label} → {name}")
+                return
+        self._probe(kind, name)
+
+    def _probe(self, kind, name):
         simulation = self.digital.simulation
         if simulation is not None and kind in {"node", "pin"} and name in simulation.values:
             if name in simulation.clocks:

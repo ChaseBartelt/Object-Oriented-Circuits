@@ -21,3 +21,8 @@ chip MyAmplifier {
 
 Vsignal(0.5V) between(input, 0);
 main { MyAmplifier(input, out, 0); }
+
+
+# @ooc-layout-begin padding=2
+# {"version":1,"mode":"auto","layouts":[[null,"auto",{"symbols":[["@method:0","H",["input","out","0"],[5.5,-5.75],[12.0,-5.75],"+"],["Vsignal","V",["input","0"],[4.5,-4.5],[4.5,-6.0],"+"]],"wires":{"input":[[[5.25,-5.25],[5.5,-5.25]]],"out":[[[5.0,-6.25],[5.5,-6.25]]]},"junctions":{},"labels":{},"grounds":[[3.75,-5.25],[12.0,-5.25]],"ground_names":[],"ground_rotations":[[[12.0,-5.25],3]],"connectors":[["out",[5.0,-6.25],"out",true,true]],"boundary":{},"rotations":{"Vsignal":1},"crossings":[],"label_offsets":[],"pin_grid":0.25}]],"logic":{"schematic":{},"simulation":{}}}
+# @ooc-layout-end

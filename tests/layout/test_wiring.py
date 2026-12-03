@@ -601,13 +601,15 @@ class SchematicWiring(unittest.TestCase):
             self.assertTrue(all(a[0] == b[0] for a, b in positions.values()))
             self.assertLess(positions["Vin"][0][0], positions["Vbias"][0][0])
 
-    def test_congested_auto_layout_keeps_nets_physically_connected(self):
+    def test_congested_auto_layout_wires_everything_except_its_busy_reference(self):
         source = Path(__file__).parent.parent / "fixtures" / "three_band_mixer.ckt"
         circuit = compile_circuit(source.read_text(encoding="utf-8"), render_only=True)
         labels = component_labels(circuit)
         auto = schematic_layout(circuit, labels, "auto")
         explicit = schematic_layout(circuit, labels, "labeled")
-        self.assertFalse(auto.connectors)
+        # The 2.5 V reference reaches sixteen pins: it is labeled, every other net is wired.
+        self.assertEqual({net for net, *_ in auto.connectors}, {"ref"})
+        self.assertEqual(len(auto.connectors), 16)
         self.assertTrue(preserves_nets(circuit, auto))
         self.assertTrue(explicit.connectors)
         self.assertTrue(preserves_nets(circuit, explicit))

@@ -15,3 +15,8 @@ main {
     Rbranch(10k) between(input, j*);
     Rreturn(10k) between(j^, 0);
 }
+
+
+# @ooc-layout-begin padding=2
+# {"version":1,"mode":"auto","layouts":[[null,"auto",{"symbols":[["Vinput","V",["input","0"],[9.0,-7.5],[9.0,-9.0],"+"],["R1","R",["input","wi1"],[9.5,-8.5],[11.5,-8.5],"+"],["R2","R",["wi1","wi2"],[11.5,-8.5],[13.5,-8.5],"+"],["Rload","R",["wi3","0"],[16.0,-9.75],[16.0,-11.75],"+"],["Rbranch","R",["input","j1"],[9.5,-7.5],[11.5,-7.5],"+"],["Rreturn","R",["j1","0"],[11.5,-7.5],[13.5,-7.5],"+"],["op1","O",["wi2","wi3","wi3","0"],[13.5,-8.75],[16.0,-8.75],"+"]],"wires":{"input":[[[9.0,-7.5],[9.5,-7.5]],[[9.5,-8.5],[9.5,-7.5]]],"wi3":[[[13.5,-9.75],[13.5,-9.0]],[[13.5,-9.75],[16.0,-9.75]],[[16.0,-9.75],[16.0,-8.75]]]},"junctions":{},"labels":{},"grounds":[[9.0,-9.0],[16.0,-11.75],[13.5,-7.5]],"ground_names":[],"ground_rotations":[[[13.5,-7.5],3]],"connectors":[],"boundary":{},"rotations":{},"crossings":[],"label_offsets":[[["component","op1"],[-0.03333032409497455,-0.14998645842737202]]],"pin_grid":0.25}]],"logic":{"schematic":{},"simulation":{}}}
+# @ooc-layout-end

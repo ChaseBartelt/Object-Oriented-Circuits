@@ -16,7 +16,9 @@ from circuitlab.layout.grid import align_layout
 from circuitlab.layout.lead_spacing import shorten_symbol_leads
 from circuitlab.layout.passive_alignment import align_passive_tees, rotate_detoured_passives, rotate_passive
 from circuitlab.layout.parallel_banks import align_parallel_banks, parallel_bank_names
-from circuitlab.layout.route_quality import crossing_count, improves_placement, layout_span, wire_length, wiring_cost
+from circuitlab.layout.route_quality import (
+    CROWDING_PRICE, crossing_count, crowded_length, improves_placement, layout_span, wire_length, wiring_cost,
+)
 from circuitlab.layout.tee_cleanup import reattach_tee_runs
 from circuitlab.layout.wire_edit import graph_edges, replace_route, route_anchors, route_trial, wire_graph
 from circuitlab.math.report import component_labels
@@ -178,12 +180,51 @@ def _move_candidates(drawing, symbol, grid):
             yield delta
 
 
-def _close_gap(layout, axis, low, high, amount, grid):
-    """Translate whole symbol groups and compress only the wiring between them."""
+# Wire tracks inside a closing gap stay at least this far apart, so different nets do not merge.
+TRACK_CLEARANCE = .5
+
+
+def _gap_levels(layout, axis, low, high):
+    """Coordinates inside a gap that carry wiring or ports."""
+    points = [at for edges in layout.wires.values() for edge in edges for at in edge]
+    points += list(layout.grounds) + list(layout.boundary.values())
+    points += [at for _, at, *_ in layout.connectors]
+    return sorted({round(at[axis], 8) for at in points if low + 1e-8 < at[axis] < high - 1e-8})
+
+
+def _gap_slack(layout, axis, low, high, step):
+    """Empty space a gap can lose, in whole steps, while its tracks keep TRACK_CLEARANCE."""
+    stops = [low, *_gap_levels(layout, axis, low, high), high]
+    return [max(0, math.floor((after - before - TRACK_CLEARANCE) / step + 1e-8)) * step
+            for before, after in zip(stops, stops[1:])], stops
+
+
+def _close_gap(layout, axis, low, high, amount, grid, *, spaced=0):
+    """Translate whole symbol groups and compress only the wiring between them.
+
+    With spaced set to a step size, only the empty bands between tracks are removed, in whole
+    steps; returns None when the gap does not hold that much empty space.
+    """
+    removed = {}
+    if spaced:
+        slack, stops = _gap_slack(layout, axis, low, high, spaced)
+        left, taken = amount, [0] * len(slack)
+        for index in sorted(range(len(slack)), key=lambda index: -slack[index]):
+            taken[index] = min(left, slack[index])
+            left -= taken[index]
+        if left > 1e-8:
+            return None
+        total = 0
+        for stop, cut in zip(stops[1:-1], taken):
+            total += cut
+            removed[stop] = total
+
     def point(position):
         value = position[axis]
         if value >= high:
             value -= amount
+        elif value > low and spaced:
+            value -= removed.get(round(value, 8), 0)
         elif value > low:
             value -= amount * (value - low) / (high - low)
             if grid:
@@ -255,6 +296,20 @@ def compact_spacing(circuit, drawing, *, budget=36, grid=.25, grid_safe=False, r
     if len(drawing.symbols) < 2:
         return drawing
     captions = component_labels(circuit) if reserve_captions else None
+
+    def crowding(candidate):
+        # Closing a gap squeezes the wires inside it; measure what the viewer will draw, which for
+        # a drawing not yet on the grid is its snapped form.
+        if grid_safe and not candidate.pin_grid:
+            candidate = align_layout(circuit, candidate)
+        return None if candidate is None else crowded_length(candidate)
+
+    def worthwhile(trial, squeezed):
+        # Wires may move closer only when that saves several times as much wire.
+        return squeezed is not None and (crowded is None or CROWDING_PRICE * (squeezed - crowded)
+                                         <= wire_length(drawing) - wire_length(trial) + 1e-8)
+
+    crowded = None
     for axis in (0, 1):
         intervals = sorted(_occupied_intervals(drawing, axis, captions))
         gaps = []
@@ -268,16 +323,33 @@ def compact_spacing(circuit, drawing, *, budget=36, grid=.25, grid_safe=False, r
         for low, high in reversed(gaps):
             maximum = math.floor((high - low - 1) / grid) * grid
             amounts = dict.fromkeys(math.floor(maximum * fraction / grid) * grid for fraction in (1, .5, .25))
+            spaced = True
             for amount in amounts:
                 if amount < grid or attempts >= budget // 2:
                     break
                 attempts += 1
                 trial = _close_gap(drawing, axis, low, high, amount, drawing.pin_grid)
-                if trial is not None and improves_placement(circuit, drawing, trial, grid=drawing.pin_grid, compact=True):
-                    if grid_safe and not trial.pin_grid and align_layout(circuit, trial) is None:
-                        continue
-                    drawing = trial
+                if trial is None or not improves_placement(
+                        circuit, drawing, trial, grid=drawing.pin_grid, compact=True):
+                    continue
+                # A tighter drawing must not push wires of different nets together.
+                if crowded is None:
+                    crowded = crowding(drawing)
+                squeezed = crowding(trial)
+                if worthwhile(trial, squeezed):
+                    drawing, crowded = trial, squeezed
                     break
+                if not spaced:
+                    continue
+                # Squeezing the tracks was refused: take out only the empty bands between them.
+                spaced = False
+                room = min(maximum, sum(_gap_slack(drawing, axis, low, high, grid)[0]))
+                trial = room >= grid and _close_gap(drawing, axis, low, high, room, drawing.pin_grid, spaced=grid)
+                if trial and improves_placement(circuit, drawing, trial, grid=drawing.pin_grid, compact=True):
+                    squeezed = crowding(trial)
+                    if worthwhile(trial, squeezed):
+                        drawing, crowded = trial, squeezed
+                        break
     return drawing
 
 
@@ -320,6 +392,10 @@ def _package_columns(drawing):
     return frozenset(name for column in columns.values() if len(column) > 1 for name in column)
 
 
+# Largest drawing that gets the wire clean-up passes after routing.
+REFINED_PARTS = 96
+
+
 def refine_automatic_layout(circuit, drawing):
     """Try short, grid-safe placement changes on a freshly routed drawing."""
     size = len(drawing.symbols)
@@ -335,7 +411,7 @@ def refine_automatic_layout(circuit, drawing):
         stack_parts |= bank_parts
         drawing = align_passive_tees(circuit, drawing, budget=4, fixed_parts=stack_parts)
     drawing = shorten_symbol_leads(circuit, drawing)
-    if size > 48:
+    if size > REFINED_PARTS:
         return drawing
 
     if not drawing.boundary:

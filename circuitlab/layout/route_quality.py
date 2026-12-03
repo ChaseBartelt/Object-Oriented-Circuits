@@ -22,6 +22,39 @@ def wiring_cost(layout):
             + count_wire_bends(layout) + .4 * sum(map(len, layout.wires.values())))
 
 
+# Wires of different nets closer than this read as one line. Generated lanes are 0.46 apart before
+# the grid snap and 0.5 after it; one snap step (0.25) is too close.
+CROWDED_GAP = .4
+# One unit of crowded wiring costs as much as this many units of wire.
+CROWDING_PRICE = 4
+
+
+def crowded_length(layout, gap=CROWDED_GAP):
+    """Length over which wires of different nets run side by side closer than gap."""
+    total = 0.0
+    for axis in (0, 1):
+        runs = []
+        for net, edges in layout.wires.items():
+            for edge in edges:
+                if wire_axis(edge) == axis and edge[0] != edge[1]:
+                    low, high = sorted((edge[0][axis], edge[1][axis]))
+                    runs.append((edge[0][1 - axis], low, high, net))
+        runs.sort(key=lambda run: run[:3])
+        for index, (level, low, high, net) in enumerate(runs):
+            for other_level, other_low, other_high, other in runs[index + 1:]:
+                if other_level - level >= gap - 1e-9:
+                    break
+                if other != net:
+                    total += max(0.0, min(high, other_high) - max(low, other_low))
+    return total
+
+
+def drawing_quality(layout):
+    """Price a finished drawing: lower reads better. Used to choose between whole candidate drawings."""
+    return (wire_length(layout) + 14 * crossing_count(layout) + count_wire_bends(layout)
+            + CROWDING_PRICE * crowded_length(layout))
+
+
 def layout_span(layout):
     points = [point for symbol in layout.symbols
               for point in symbol_bounds(symbol, layout.rotations.get(symbol[0].name, 0))]

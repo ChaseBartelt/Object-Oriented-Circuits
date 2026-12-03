@@ -1639,10 +1639,11 @@ class Compiler:
             value, dc, equation = _source(raw, kind, self.mode)
         else:
             value, dc, equation = scalar(raw, UNITS[kind]), 0, "Given"
-        # Explicit rows already name their endpoints. Bind local names, append
-        # the component directly, and retain named method terminals for drawing;
-        # there is no series/parallel endpoint inference for these rows.
-        name = binding.part(name)
+        # Explicit rows already name their endpoints. Bind and reserve local names
+        # like D/S/P rows and group entries, append the component directly, and
+        # retain named method terminals for drawing; there is no series/parallel
+        # endpoint inference for these rows.
+        name = self.component_name(name, binding)
         p, n = binding.wire(p), binding.wire(n)
         self.circuit.components.append(
             Component(name, kind, p, n, value, dc, name, equation, order=self.order, pulse=pulse)
@@ -1703,7 +1704,11 @@ class Compiler:
             and sum(g.parent is None for g in c.groups) > 1
         ):
             raise CircuitError("Use wire = name to connect multiple outer blocks.")
-        if c.legacy_measure and c.legacy_measure.casefold() not in self.names:
+        # Legacy measure=R1 follows a group path, so only group entries qualify;
+        # names reserved by explicit-wire rows have no such path.
+        if c.legacy_measure and c.legacy_measure.casefold() not in {
+            part.casefold() for g in c.groups for _, part, _ in g.entries
+        }:
             raise CircuitError(
                 "Name a component in a series or parallel block to measure."
             )

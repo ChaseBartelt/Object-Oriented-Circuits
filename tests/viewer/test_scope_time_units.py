@@ -129,6 +129,8 @@ class ScopeTimeUnitsTest(unittest.TestCase):
             try:
                 scope.resize(800 if not compact else 350,400)
                 scope.set_circuit(compile_circuit("analog V(out)=integrate(1);"))
+                # The compact layout keeps the Solver step in the Advanced overlay.
+                scope.set_advanced_visible(True)
                 self.app.processEvents()
                 for label in ("ns", "s"):
                     scope.time_unit.setCurrentText(label)

@@ -2,6 +2,7 @@
 # Use the project interpreter to check both supported launch forms in bounded subprocesses.
 # An open IDE pipe must not keep the viewer alive after its window has exited.
 
+import os
 import subprocess
 import sys
 import unittest
@@ -57,3 +58,22 @@ raise SystemExit(main())
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("Circuit source file", result.stdout)
+
+    def test_import_caps_blas_threads_unless_the_user_chose_a_count(self):
+        # OpenBLAS reads the setting once when numpy loads, so check fresh interpreters.
+        script = "import circuitlab, os; print(os.environ.get('OPENBLAS_NUM_THREADS'))"
+        inherited = {key: value for key, value in os.environ.items()
+                     if key not in ("OPENBLAS_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS")}
+        for preset, expected in (({}, "1"), ({"OPENBLAS_NUM_THREADS": "3"}, "3"),
+                                 ({"GOTO_NUM_THREADS": "3"}, "None"), ({"OMP_NUM_THREADS": "3"}, "None")):
+            with self.subTest(preset=preset):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-c", script],
+                    cwd=ROOT,
+                    env={**inherited, **preset},
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)

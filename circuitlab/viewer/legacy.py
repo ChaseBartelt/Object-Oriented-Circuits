@@ -441,6 +441,8 @@ class MainWindow(QMainWindow):
         self.schematic.pin_removed.connect(lambda net: self.write_pin(net, None))
         self.scope_sidebar = ScopeSidebar(self.schematic)
         self.scope = self.scope_sidebar.scope
+        # This window's probe() does not route wire clicks to the scope: hide the dead item.
+        self.scope.probe_action.setVisible(False)
         self.scope_toggle = ScopeToggle(self.views, self.scope_sidebar)
         self.schematic_header = SchematicHeader(self.views, self.scope_toggle)
         controls = self.schematic_header.primary
@@ -721,7 +723,8 @@ class MainWindow(QMainWindow):
             try:
                 self._draw_source(source, "dc", preserve_scope=preserve_scope)
             except CircuitError as error:
-                self.scope_sidebar.set_circuit(None)
+                # A failed live edit parks the scope on its last good run (W2 parity).
+                self.scope_sidebar.set_circuit(None, preserve_state=preserve_scope)
                 issues = [self.issue(error)]
                 self.status.setText(issues[0].message)
             else:
@@ -740,7 +743,7 @@ class MainWindow(QMainWindow):
             try:
                 self._draw_source(source, mode, preserve_scope=preserve_scope)
             except CircuitError:
-                self.scope_sidebar.set_circuit(None)
+                self.scope_sidebar.set_circuit(None, preserve_state=preserve_scope)
             if issues:
                 self.status.setText(issues[0].message)
             elif self.solution and self.solution.network:

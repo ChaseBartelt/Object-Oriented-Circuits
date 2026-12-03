@@ -4,8 +4,10 @@
 # at difficult transitions rather than silently accepting an unconverged sample.
 
 import math
+import os
 import warnings
 from itertools import chain
+from types import SimpleNamespace
 
 import numpy as np
 from scipy import linalg
@@ -38,6 +40,37 @@ MAX_STEP_HALVINGS = 18
 # threshold. This voltage scale sets its width, avoiding a discontinuous
 # conductance jump in the Newton equations.
 SWITCH_TRANSITION = 0.05
+# Integration methods for capacitor and inductor companions. Backward Euler is the
+# engine default; second-order Gear (BDF2) is opt-in and falls back to a BE step
+# whenever it lacks two equally spaced history points.
+INTEGRATION_METHODS = ("be", "bdf2")
+# Backward Euler steps after a pulse corner before BDF2 resumes. BDF2 rings (complex roots)
+# on stiff nodes with h/tau > 0.5; restarting right after a source kink leaves about 1 % of
+# the remaining error to ring past the source's level. Five damped BE steps first keep a
+# pulse-driven RC within ~0.01 % of its source levels at any h/tau.
+BDF2_RESTART_STEPS = 5
+# Linear fast path (TimeDomain._fast_iterate): when a cached factorisation of a stamp may replace
+# scipy.linalg.solve. A stamp first serves FAST_PATH_WARMUP calls on the Newton path, so instances
+# that live for a few samples (one per value edit in the oscilloscope) never pay for the check.
+FAST_PATH_WARMUP = 32
+# The cached solver must then equal scipy.linalg.solve byte for byte on FAST_PATH_PROBES right-hand
+# sides, FAST_PATH_PROBES_PER_CALL of them per call so that no sample pays for the whole check.
+FAST_PATH_PROBES = 64
+FAST_PATH_PROBES_PER_CALL = 2
+# Afterwards every FAST_PATH_AUDIT-th replayed call repeats the comparison on its own right-hand side.
+FAST_PATH_AUDIT = 256
+
+
+class SimulationCancelled(Exception):
+    """A caller's cancel token stopped advance() before the sample was committed.
+
+    Deliberately not a CircuitError/ValueError, so step-refinement retries never
+    swallow it; the simulation remains at its last fully committed sample.
+    """
+
+    def __init__(self, time=None):
+        super().__init__("Simulation step cancelled.")
+        self.time = time
 
 
 def source_frequency(circuit):
@@ -61,12 +94,83 @@ def source_frequency(circuit):
     return values["f"]
 
 
+def _scipy_solve(matrix, vector):
+    """The dense solve iterate() makes, or None where iterate() would abandon its attempt."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", linalg.LinAlgWarning)
+            return linalg.solve(matrix, vector, check_finite=False)
+    except (ValueError, linalg.LinAlgError):
+        return None
+
+
+def _solver_candidates(matrix):
+    """Cached factorisations scipy.linalg.solve may be using for this stamp; empty when none is safe."""
+    # scipy picks its LAPACK routine from the matrix structure, differently in different versions. It has
+    # dedicated routines for diagonal, triangular and tridiagonal matrices, so a stamp qualifies only with
+    # an entry two or more places from the diagonal on both sides.
+    if not (np.tril(matrix, -2).any() and np.triu(matrix, 2).any()):
+        return []
+    getrf, getrs, sytrf, sytrs, sytrf_lwork = linalg.get_lapack_funcs(
+        ("getrf", "getrs", "sytrf", "sytrs", "sytrf_lwork"), (matrix,))
+    lu, pivots, info = getrf(matrix)
+    if info:
+        return []
+    candidates = [lambda b: getrs(lu, pivots, b)[0]]
+    if np.array_equal(matrix, matrix.T):
+        # A symmetric stamp is solved by Cholesky if positive definite, otherwise by sytrf (newer scipy)
+        # or LU (older). A diagonal entry <= 0 rules Cholesky out; without one the stamp is left alone.
+        if (matrix.diagonal() > 0).all():
+            return []
+        work, _ = sytrf_lwork(len(matrix), lower=0)      # scipy's workspace; another size gives other bits
+        ldl, ipiv, info = sytrf(matrix, lower=0, lwork=int(work.real))
+        if info == 0:
+            candidates.append(lambda b: sytrs(ldl, ipiv, b, lower=0)[0])
+    return candidates
+
+
+def _solver_check(matrix):
+    """Generator: None while probes remain, then the cached solver for this stamp, or False."""
+    candidates = _solver_candidates(matrix)
+    probes = ()
+    if candidates:
+        rng = np.random.default_rng(len(matrix))
+        probes = rng.standard_normal((FAST_PATH_PROBES, len(matrix)))
+        # Every other probe is sparse with a wide range of magnitudes, as a step's residual is.
+        sparse = probes[1::2]
+        sparse *= 10.0 ** rng.uniform(-12, 4, sparse.shape) * (rng.random(sparse.shape) < 0.5)
+    for start in range(0, len(probes), FAST_PATH_PROBES_PER_CALL):
+        for probe in probes[start:start + FAST_PATH_PROBES_PER_CALL]:
+            expected = _scipy_solve(matrix, probe)
+            candidates = [solve for solve in candidates
+                          if expected is not None and solve(probe).tobytes() == expected.tobytes()]
+        if not candidates:
+            break
+        if start + FAST_PATH_PROBES_PER_CALL < len(probes):
+            yield None
+    # Two survivors agree with scipy on every probe, yet one of them is not scipy's routine and differs
+    # on other right-hand sides. Only a single survivor is trusted.
+    yield candidates[0] if len(candidates) == 1 else False
+
+
 class TimeDomain:
     """Stamp a circuit once and advance its capacitor and inductor state."""
 
     # Prepare fixed topology, branch indices, and matrix storage once so each sample only
     # updates source targets, history terms, and nonlinear device contributions.
-    def __init__(self, circuit, step=None):
+    def __init__(self, circuit, step=None, *, method="be", fast_path=None):
+        if method not in INTEGRATION_METHODS:
+            raise CircuitError(f"Unknown integration method {method!r}; use 'be' or 'bdf2'.",
+                               code="UnknownIntegrator")
+        self.method = method
+        # A cancel token (any object with is_set()) is installed only for the
+        # duration of advance(); iterate() reads it on every Newton iteration.
+        self._cancel = None
+        # fast_path=False, or CIRCUITLAB_FAST_PATH=0 in the environment, keeps every step on the Newton path.
+        # Read once, when the first step builds the plan (_fast_plan); assigning it later changes nothing.
+        self.fast_path = (os.environ.get("CIRCUITLAB_FAST_PATH", "1").strip().lower() not in {"0", "off", "false", "no"}
+                          if fast_path is None else bool(fast_path))
+        self._fast = None      # None: not decided; False: this instance never takes the fast path; else its plan
         # Validate schematic-only models and missing values before allocating a
         # numerical system, preserving the compiler's useful source diagnostics.
         circuit.require_models()
@@ -339,6 +443,25 @@ class TimeDomain:
         self.state = np.zeros(size)
         self.previous_capacitor_voltage = np.zeros(len(self.parts))
         self.half_step = None
+        # BDF2 needs one more history point: v_{n-1} branch voltages and i_{n-1}
+        # inductor currents (keyed by state row). history_ready marks that both
+        # points exist and are exactly one step apart; otherwise a BE step is used.
+        self.older_capacitor_voltage = np.zeros(len(self.parts))
+        self.older_inductor_current = {}
+        self.history_ready = False
+        self.be_restart = 0      # BE steps still due after a pulse corner (BDF2_RESTART_STEPS)
+        self.bdf2_matrix = None
+        if method == "bdf2" and step:
+            # Gear-2 companions: i_C = (C/h)(1.5 v_n - 2 v_{n-1} + 0.5 v_{n-2}) adds
+            # 0.5 C/h to the BE stamp; the inductor row coefficient becomes -1.5 L/h.
+            bdf2 = self.matrix.copy()
+            count = len(self.unknown)
+            for i, admittance in self.capacitors.items():
+                line = self.incidence[i, self.unknown]
+                bdf2[:count, :count] += 0.5 * admittance * np.outer(line, line)
+            for row, impedance in self.inductors.items():
+                bdf2[row, row] = -1.5 * impedance
+            self.bdf2_matrix = bdf2
         # Include generated model equations as well as source-level math.
         self.behavior_state = BehaviorState(step=step, equations=(
             part.behavior for part in self.parts if part.kind == "B" and part.behavior is not None
@@ -377,9 +500,14 @@ class TimeDomain:
                 and comparators(circuit) == comparators(self.circuit)
                 and state_operations(circuit) == state_operations(self.circuit))
 
+    @staticmethod
+    def _part_values(parts):
+        """Expanded parts by name; equal maps mean no source or component value changed."""
+        return {part.name: part for part in parts}
+
     # Reuse stored capacitor voltage and inductor current only when the topology agrees.
     # A source/value change must not invent a new initial condition for an already running circuit.
-    def reconfigure(self, circuit, step=None):
+    def reconfigure(self, circuit, step=None, *, method=None):
         """Restamp values while retaining physical history; call between sample batches.
 
         Capacitor voltage and inductor current are carried into the new equations.
@@ -387,18 +515,34 @@ class TimeDomain:
         so state is transferred by node/component identity rather than array index.
         """
         if not self.same_topology(circuit):
-            raise CircuitError("Circuit connections changed. Reset the oscilloscope to run the new circuit.",
+            raise CircuitError("Circuit connections changed. Restart the oscilloscope to run the new circuit.",
                                code="TopologyChanged")
         # Restamp into a separate object so validation failures leave this running
         # simulation usable. New matrix sizes/companion coefficients may differ;
         # copy only compatible physical history after construction succeeds.
-        updated = TimeDomain(circuit, self.step if step is None else step)
+        updated = TimeDomain(circuit, self.step if step is None else step,
+                             method=self.method if method is None else method, fast_path=self.fast_path)
         # Stored voltages are relative to these anchors. Identical terminal names
         # alone are insufficient if restamping selects different voltage references.
         if self.references != updated.references:
-            raise CircuitError("Circuit ground references changed. Reset the oscilloscope.", code="TopologyChanged")
+            raise CircuitError("Circuit ground references changed. Restart the oscilloscope.", code="TopologyChanged")
+        # A value can make a model require rail nets that were not solver nodes before
+        # (for example op-amp output limits that track vplus). Same named connections,
+        # different solver equations: no stored voltage exists for the new nodes.
+        old_nets = {self.nodes[index] for index in self.unknown}
+        if set(updated.nodes) != set(self.nodes) or any(
+                updated.nodes[index] not in old_nets for index in updated.unknown):
+            raise CircuitError("Circuit connections changed. Restart the oscilloscope to run the new circuit.",
+                               code="TopologyChanged")
         updated.time = self.time
         updated.phase_offset = self.phase_offset
+        updated.be_restart = self.be_restart
+        # A value edit steps the solution (a source level or a component jumps), just like a
+        # pulse corner: BDF2 history straddling it rings past the new level on stiff nodes
+        # (h/tau > 0.5). Keep the carried v_n / i_n (no stored energy is lost) and the older
+        # history, but take the next BDF2_RESTART_STEPS steps with backward Euler.
+        if updated.frequency != self.frequency or self._part_values(updated.parts) != self._part_values(self.parts):
+            updated.be_restart = BDF2_RESTART_STEPS
         # Maintain theta=offset+2*pi*f*time at the edit instant:
         # new_offset=old_offset+2*pi*(old_f-new_f)*time, modulo a full turn.
         # Subsequent steps use the new rate without a phase reset.
@@ -437,7 +581,49 @@ class TimeDomain:
         updated.behavior_state = self.behavior_state.clone(step=updated.step, equations=(
             part.behavior for part in updated.parts if part.kind == "B" and part.behavior is not None
         ))
+        # BDF2 history is valid only at the same spacing and method; otherwise the
+        # next step restarts with backward Euler from the carried v_n / i_n.
+        if self.history_ready and updated.step == self.step and updated.method == self.method:
+            older = {self.parts[index].name: self.older_capacitor_voltage[index] for index in self.capacitors}
+            names = {len(self.unknown) + n: self.parts[index].name for n, index in enumerate(self.voltage_rows)}
+            older_current = {names[row]: current for row, current in self.older_inductor_current.items()}
+            updated_names = {len(updated.unknown) + n: updated.parts[index].name
+                             for n, index in enumerate(updated.voltage_rows)}
+            capacitor_names = [updated.parts[index].name for index in updated.capacitors]
+            inductor_names = [updated_names[row] for row in updated.inductors]
+            if all(name in older for name in capacitor_names) and all(name in older_current for name in inductor_names):
+                for index in updated.capacitors:
+                    updated.older_capacitor_voltage[index] = older[updated.parts[index].name]
+                updated.older_inductor_current = {row: older_current[updated_names[row]] for row in updated.inductors}
+                updated.history_ready = True
         return updated
+
+    def seed_operating_point(self):
+        """Replace the zero power-on state with the circuit's DC operating point.
+
+        AC sources are zeroed (their mean is zero) and pulse sources are evaluated at
+        the present time, so a driven circuit starts at its settled bias instead of
+        spending many time constants charging coupling capacitors. Raises CircuitError
+        and leaves this simulation untouched when the bias cannot be found.
+        """
+        bias = TimeDomain(self.circuit, None, fast_path=self.fast_path)
+        bias.time = self.time
+        bias.phase_offset = self.phase_offset
+        bias.ac_voltage.clear()
+        bias.ac_current.clear()
+        for row, pulse in bias.pulses.items():
+            bias.target[row] = pulse.at(self.time)
+        voltage = bias.advance()
+        if (bias.nodes != self.nodes or list(bias.unknown) != list(self.unknown)
+                or list(bias.voltage_rows) != list(self.voltage_rows)):
+            raise CircuitError("The DC operating point uses different solver equations than the time simulation.",
+                               code="BiasMismatch")
+        self.state = bias.state.copy()
+        # Capacitor branch voltages and op-amp output pole memories both live in
+        # this branch-voltage history array.
+        self.previous_capacitor_voltage = self.incidence @ voltage
+        self.previous_diode_charge = {i: bias.previous_diode_charge.get(i, 0.0) for i in self.previous_diode_charge}
+        self.history_ready = False
 
     # Set the pre-step capacitor history used by the next implicit equation.
     # This does not solve the current node voltages or overwrite a node guess.
@@ -448,6 +634,7 @@ class TimeDomain:
                 if not math.isfinite(voltage):
                     break
                 self.previous_capacitor_voltage[i] = voltage
+                self.history_ready = False
                 return
         raise CircuitError("Choose a capacitor and a finite initial voltage.")
 
@@ -510,6 +697,7 @@ class TimeDomain:
         # limiting replaces that equation with a bound on this step's output.
         # With infinite gain/bandwidth, projection expresses the ideal limit
         # without choosing a finite default DC gain.
+        # _opamp_rows_linear() repeats this block's decision for the linear fast path: keep the two in step.
         for i, row, signal, output, inverse, memory, model in self.opamps:
             limited = i in self.output_limits
             rate_limited = self.step is not None and model.slew is not None
@@ -568,6 +756,11 @@ class TimeDomain:
         # self.state is committed by solve() only after convergence.
         count = len(self.unknown)
         matrix = self.matrix if matrix is None else matrix
+        # Linear fast path: replay this call with a cached factorisation. None means the code below decides.
+        if self._fast and not leakage:
+            found = self._fast_iterate(state, rhs, matrix)
+            if found is not None:
+                return found
         # Temporary gmin conductance shunts node-voltage unknowns to their voltage
         # reference, helping difficult bias searches. Copy the matrix so this
         # regularization does not accumulate in the permanent circuit stamp.
@@ -576,7 +769,10 @@ class TimeDomain:
             matrix[np.arange(count), np.arange(count)] += leakage
         # Newton solves J*delta=-F for a correction. Bound iteration count so a
         # failed local solve returns control to bias initialization or step retry.
+        cancel = self._cancel
         for _ in range(130):
+            if cancel is not None and cancel.is_set():
+                raise SimulationCancelled(self.time)
             values = self.inputs @ state
             residual, jacobian = self.evaluate(state, matrix, rhs, jacobian=True)
             error = np.linalg.norm(residual, np.inf)
@@ -629,10 +825,138 @@ class TimeDomain:
                 break
         return None
 
+    # Linear fast path. Without diodes, BJTs, controlled switches or behavioural parts, evaluate() is
+    # matrix @ state - rhs whenever no op-amp limit or slew bound is active, and Newton on a stamp is
+    # two solves with one constant matrix. The plan holds what that needs for the life of this instance:
+    # the step, the method and both stamps are fixed here (reconfigure() returns a new instance with no
+    # plan). A future in-place restamp must rebuild the stamps and set self._fast = None.
+    def _fast_plan(self):
+        """This instance's fast-path plan, or False when every step stays on the Newton path."""
+        if self._fast is not None:
+            return self._fast
+        if (not self.fast_path or self.step is None
+                or self.diodes or self.transistors or self.switches or self.behavioral):
+            self._fast = False
+            return False
+        plan = SimpleNamespace()
+        # evaluate() can only replace the row of an op amp that has an output limit or a slew rate:
+        # (i, row, signal, output, 1 + inverse, limits, slew * step) for _opamp_rows_linear().
+        plan.guard = [(i, row, signal, output, 1 + inverse, self.output_limits.get(i),
+                       None if model.slew is None else model.slew * self.step)
+                      for i, row, signal, output, inverse, _, model in self.opamps
+                      if i in self.output_limits or model.slew is not None]
+        # Capacitor history as advance_once() adds it: (line * C/h) * history on each capacitor's rows.
+        rows, slots, weights = [], [], []
+        for slot, (i, admittance) in enumerate(self.capacitors.items()):
+            line = self.incidence[i, self.unknown] * admittance
+            for row in np.flatnonzero(line):
+                rows.append(row), slots.append(slot), weights.append(line[row])
+        plan.cap_index = np.array(list(self.capacitors), dtype=np.intp)
+        plan.cap_rows = np.array(rows, dtype=np.intp)
+        plan.cap_slots = np.array(slots, dtype=np.intp)
+        plan.cap_weights = np.array(weights, dtype=float)
+        plan.ind_rows = np.array(list(self.inductors), dtype=np.intp)
+        plan.ind_impedance = np.array(list(self.inductors.values()), dtype=float)
+        plan.amp_index = np.array([i for i, *_ in self.opamps], dtype=np.intp)
+        plan.amp_rows = np.array([row for _, row, *_ in self.opamps], dtype=np.intp)
+        plan.amp_memory = np.array([memory for *_, memory, _ in self.opamps], dtype=float)
+        # plain: solve()'s range checks and stateful commit have nothing to look at in this circuit.
+        plan.plain = not (self.circuit.comparators or self.behavior_state.nodes
+                          or any(part.kind == "O" and part.opamp is not None
+                                 and (part.opamp.common_min is not None or part.opamp.common_max is not None
+                                      or has_output_limits(part.opamp))
+                                 for part in self.comparator_circuit.components))
+        # One slot per stamp, holding the stamp itself: a cached solver is reachable only through the
+        # array it was factorised from, and that array can no longer be written.
+        plan.slots = {id(matrix): SimpleNamespace(matrix=matrix, calls=0, solver=None, check=None)
+                      for matrix in (self.matrix, self.bdf2_matrix) if matrix is not None}
+        for slot in plan.slots.values():
+            slot.matrix.flags.writeable = False
+        self._fast = plan
+        return plan
+
+    # evaluate()'s op-amp block reduced to its decision: True when no output limit or slew bound would
+    # replace a row at this state. Same expressions on the same operands; keep the two in step.
+    def _opamp_rows_linear(self, state, rhs):
+        for i, row, signal, output, gain, limits, change in self._fast.guard:
+            voltage = output @ state
+            drive = signal @ state - rhs[row]
+            desired = (voltage + drive) / gain
+            lower, upper = -math.inf, math.inf
+            if limits is not None:
+                low, high = limits
+                if low is not None:
+                    lower = low[0] + low[1] @ state
+                if high is not None:
+                    upper = high[0] + high[1] @ state
+            if change is not None:
+                previous = self.previous_capacitor_voltage[i]
+                center = previous if limits is None else np.clip(previous, lower, upper)
+                if center - change > lower:
+                    lower = center - change
+                if center + change < upper:
+                    upper = center + change
+            if not lower <= desired <= upper:      # False for a NaN as well: iterate() decides
+                return False
+        return True
+
+    # What iterate() does on a linear step, with the stamp's cached solver in place of scipy.linalg.solve:
+    # keep the start state if it already converged, else take one full Newton step and confirm it.
+    # Any other course, and any doubt, returns None before anything is committed.
+    def _fast_iterate(self, state, rhs, matrix):
+        """iterate()'s result for this call from a cached factorisation, or None when iterate() must decide."""
+        slot = self._fast.slots.get(id(matrix))
+        if slot is None:                                   # a gmin copy or any other matrix: not a stamp
+            return None
+        if slot.solver is None:
+            # Warm-up, then a few probes of the solver check per call; such a call stays on the Newton path.
+            slot.calls += 1
+            if slot.calls <= FAST_PATH_WARMUP:
+                return None
+            if slot.check is None:
+                slot.check = _solver_check(matrix)
+            slot.solver = next(slot.check, False)          # None while probes remain
+            if slot.solver is None:
+                return None
+            slot.check = None                              # frees the probes and the losing factorisation
+        solver = slot.solver
+        if solver is False:
+            return None
+        cancel = self._cancel
+        if cancel is not None and cancel.is_set():
+            raise SimulationCancelled(self.time)
+        if self._fast.guard and not self._opamp_rows_linear(state, rhs):
+            return None
+        residual = matrix @ state + 0.0 - rhs              # + 0.0 is evaluate()'s empty junction-current term
+        error = np.abs(residual).max()                     # what np.linalg.norm(residual, np.inf) computes
+        delta = solver(-residual)
+        size = np.abs(delta).max()
+        if not math.isfinite(size):
+            return None
+        slot.calls += 1
+        if slot.calls % FAST_PATH_AUDIT == 0:
+            expected = _scipy_solve(matrix, -residual)
+            if expected is None or expected.tobytes() != delta.tobytes():
+                slot.solver = False                        # not scipy's routine on this stamp after all
+                return None
+        if error < 2e-10 and size < 1e-7:
+            return state                                   # hold: the same object, as iterate() returns it
+        trial = state + delta
+        if cancel is not None and cancel.is_set():
+            raise SimulationCancelled(self.time)
+        if self._fast.guard and not self._opamp_rows_linear(trial, rhs):
+            return None
+        residual = matrix @ trial + 0.0 - rhs
+        if np.abs(residual).max() < 2e-10 and np.abs(solver(-residual)).max() < 1e-7:
+            return trial
+        return None
+
     # Try the last accepted state first. DC-only capacitor initialization and
     # gmin continuation are fallback starting strategies; they do not replace
     # the requirement to converge against the original equations.
-    def solve(self, rhs):
+    def solve(self, rhs, matrix=None):
+        # matrix selects the companion stamp for this step (BE by default, or the
+        # BDF2 stamp); every Newton attempt below uses the same equations.
         guess = self.state
         if self.behavioral or self.output_limits:
             # Seed grounded independent drives before evaluating log/division/etc.
@@ -644,7 +968,7 @@ class TimeDomain:
                     contacts = np.flatnonzero(line)
                     if len(contacts) == 1:
                         guess[contacts[0]] = rhs[len(self.unknown) + n] / line[contacts[0]]
-        state = self.iterate(guess, rhs)
+        state = self.iterate(guess, rhs, matrix=matrix)
         if state is None and self.output_limits:
             # An ideal open-loop input difference may make the initial
             # unsaturated Jacobian inconsistent. Start on the indicated
@@ -662,7 +986,7 @@ class TimeDomain:
                 if bound is not None and part.p in self.node_rows:
                     target = bound[0] + bound[1] @ saturated
                     saturated[self.node_rows[part.p]] += target - voltage
-            state = self.iterate(saturated, rhs)
+            state = self.iterate(saturated, rhs, matrix=matrix)
         if state is None and self.step is None:
             state = self.bias_from_capacitors(rhs)
         if state is None:
@@ -671,7 +995,7 @@ class TimeDomain:
             # Every continuation stage must converge; the returned state therefore
             # satisfies the unmodified circuit equations, not a permanently leaky model.
             for leakage in (1e-2, 1e-3, 1e-4, 1e-5, 1e-7, 1e-9, 0):
-                state = self.iterate(state, rhs, leakage)
+                state = self.iterate(state, rhs, leakage, matrix=matrix)
                 if state is None:
                     raise CircuitError(
                         "The built-in nonlinear solver could not find an operating point."
@@ -683,10 +1007,14 @@ class TimeDomain:
         # as zero in the full node array returned to the sampler.
         voltage = np.zeros(len(self.nodes))
         voltage[self.unknown] = state[:len(self.unknown)]
-        validate_common_ranges(self.comparator_circuit, dict(zip(self.nodes, voltage)))
-        validate_output_limits(self.comparator_circuit, dict(zip(self.nodes, voltage)))
-        validate_comparator_ranges(self.circuit, dict(zip(self.nodes, voltage)))
-        self.behavior_state.commit(dict(zip(self.nodes, voltage)), self.time + (self.step or 0))
+        if self._fast and self._fast.plain:
+            # No declared range or limit and no stateful math: the checks cannot fire, commit only moves its clock.
+            self.behavior_state.commit({}, self.time + self.step)
+        else:
+            validate_common_ranges(self.comparator_circuit, dict(zip(self.nodes, voltage)))
+            validate_output_limits(self.comparator_circuit, dict(zip(self.nodes, voltage)))
+            validate_comparator_ranges(self.circuit, dict(zip(self.nodes, voltage)))
+            self.behavior_state.commit(dict(zip(self.nodes, voltage)), self.time + (self.step or 0))
         self.state = state
         return voltage
 
@@ -713,8 +1041,25 @@ class TimeDomain:
 
     # Difficult transitions may need smaller implicit steps. Bound retries so an oscillating
     # or unsolvable numerical state cannot block the UI indefinitely.
-    def advance(self, remaining_halvings=MAX_STEP_HALVINGS):
-        """Advance by the requested interval, retrying difficult switching edges."""
+    def advance(self, remaining_halvings=MAX_STEP_HALVINGS, *, cancel=None):
+        """Advance by the requested interval, retrying difficult switching edges.
+
+        cancel is any object with is_set(); when it becomes set, SimulationCancelled
+        is raised at the next Newton iteration or recursion level and nothing from
+        the interrupted sample is committed.
+        """
+        previous, self._cancel = self._cancel, cancel
+        try:
+            return self._advance(remaining_halvings, cancel)
+        finally:
+            self._cancel = previous
+
+    def _check_cancel(self, cancel):
+        if cancel is not None and cancel.is_set():
+            raise SimulationCancelled(self.time)
+
+    def _advance(self, remaining_halvings, cancel):
+        self._check_cancel(cancel)
         # Only a convergence failure in a finite-step nonlinear circuit triggers
         # refinement. Other errors propagate directly; this retry path is not a
         # general accuracy controller or a way to repair invalid circuit data.
@@ -726,10 +1071,14 @@ class TimeDomain:
                 or remaining_halvings == 0 or not (self.transistors or self.switches or self.diodes or self.opamps or self.behavioral)
             ):
                 raise
+        # BDF2 history for the step after this retry is this interval's start.
+        older_capacitor = self.previous_capacitor_voltage
+        older_inductor = {row: self.state[row] for row in self.inductors}
         # Cache a freshly stamped h/2 simulator. C/h and L/h depend on step size,
         # so retrying with a smaller time increment alone would use wrong equations.
+        # Children always integrate with backward Euler.
         if self.half_step is None:
-            self.half_step = TimeDomain(self.circuit, self.step / 2)
+            self.half_step = TimeDomain(self.circuit, self.step / 2, fast_path=self.fast_path)
         half = self.half_step
         # Start the child from this interval's accepted time, oscillator phase,
         # source targets, and storage history. Newton/advance replace state/history
@@ -746,8 +1095,11 @@ class TimeDomain:
         # Both half intervals must succeed, with recursive refinement if needed.
         # The second begins from the first's committed state. Commit their endpoint
         # back to the parent only after the whole requested interval completes.
-        half.advance(remaining_halvings - 1)
-        voltage = half.advance(remaining_halvings - 1)
+        self._check_cancel(cancel)
+        half.advance(remaining_halvings - 1, cancel=cancel)
+        self._check_cancel(cancel)
+        voltage = half.advance(remaining_halvings - 1, cancel=cancel)
+        corner = self.method == "bdf2" and self.pulse_corner_in_step()
         self.time += self.step
         self.state = half.state
         self.previous_capacitor_voltage = half.previous_capacitor_voltage
@@ -755,12 +1107,37 @@ class TimeDomain:
         self.behavior_state = half.behavior_state.clone(step=self.step, equations=(
             part.behavior for part in self.parts if part.kind == "B" and part.behavior is not None
         ))
+        self.older_capacitor_voltage = older_capacitor
+        self.older_inductor_current = older_inductor
+        self.history_ready = True
+        self.be_restart = BDF2_RESTART_STEPS if corner else max(0, self.be_restart - 1)
         return voltage
+
+    def pulse_corner_in_step(self):
+        """True when a pulse corner lies in (t, t+h]; such steps integrate with BE."""
+        if self.step is None:
+            return False
+        start, end = self.time, self.time + self.step
+        slack = 1e-9 * self.step
+        for pulse in self.pulses.values():
+            for offset in (0.0, pulse.rise, pulse.rise + pulse.width, pulse.rise + pulse.width + pulse.fall):
+                base = pulse.delay + offset
+                if pulse.period > 0 and math.isfinite(pulse.period):
+                    count = max(0, math.floor((start - slack - base) / pulse.period) + 1)
+                    corner = base + count * pulse.period
+                else:
+                    corner = base
+                if start - slack < corner <= end + slack:
+                    return True
+        return False
 
     def advance_once(self):
         # Build a fresh endpoint RHS, leaving fixed source targets untouched.
         # Backward Euler evaluates drives at t+h; a DC operating-point solve with
         # step=None uses the present time without advancing the simulation clock.
+        corner = self.method == "bdf2" and self.bdf2_matrix is not None and self.pulse_corner_in_step()
+        bdf2 = (self.method == "bdf2" and self.history_ready and self.bdf2_matrix is not None
+                and not corner and not self.be_restart)
         rhs = self.target.copy()
         phase = self.source_phase(self.time + (self.step or 0))
         # For RMS phasor V, the instantaneous waveform is
@@ -781,17 +1158,37 @@ class TimeDomain:
         # Move -(C/h)*v_old from the capacitor companion current to the KCL RHS.
         # History is branch voltage, so capacitors between two non-ground nodes
         # retain the correct differential voltage as well.
-        for i, admittance in self.capacitors.items():
-            rhs[:len(self.unknown)] += (
-                self.incidence[i, self.unknown] * admittance * self.previous_capacitor_voltage[i]
-            )
-        # The inductor row reads v_new-(L/h)*i_new=-(L/h)*i_old.
-        # Its old current is already stored at the same auxiliary state row.
-        for row, impedance in self.inductors.items():
-            rhs[row] = -impedance * self.state[row]
-        for i, row, _, _, _, memory, _ in self.opamps:
-            rhs[row] -= memory * self.previous_capacitor_voltage[i]
-        voltage = self.solve(rhs)
+        # BDF2 replaces v_old by (2 v_{n-1} - 0.5 v_{n-2}) with the 1.5 C/h stamp.
+        previous = self.previous_capacitor_voltage
+        currents = {row: self.state[row] for row in self.inductors}
+        plan = self._fast_plan()
+        if plan:
+            # Linear fast path: the three history loops below, with index arrays. Each row receives the
+            # same products in the same order (np.add.at is unbuffered), so rhs has the same bits.
+            if len(plan.cap_index):
+                history = previous[plan.cap_index]
+                if bdf2:
+                    history = 2 * history - 0.5 * self.older_capacitor_voltage[plan.cap_index]
+                np.add.at(rhs, plan.cap_rows, plan.cap_weights * history[plan.cap_slots])
+            if len(plan.ind_rows):
+                history = self.state[plan.ind_rows]
+                if bdf2:
+                    history = 2 * history - 0.5 * np.array([self.older_inductor_current[row] for row in self.inductors])
+                rhs[plan.ind_rows] = -plan.ind_impedance * history
+            if len(plan.amp_rows):
+                rhs[plan.amp_rows] -= plan.amp_memory * previous[plan.amp_index]
+        else:
+            for i, admittance in self.capacitors.items():
+                history = 2 * previous[i] - 0.5 * self.older_capacitor_voltage[i] if bdf2 else previous[i]
+                rhs[:len(self.unknown)] += self.incidence[i, self.unknown] * admittance * history
+            # The inductor row reads v_new-(L/h)*i_new=-(L/h)*i_old.
+            # Its old current is already stored at the same auxiliary state row.
+            for row, impedance in self.inductors.items():
+                history = 2 * currents[row] - 0.5 * self.older_inductor_current[row] if bdf2 else currents[row]
+                rhs[row] = -impedance * history
+            for i, row, _, _, _, memory, _ in self.opamps:
+                rhs[row] -= memory * self.previous_capacitor_voltage[i]
+        voltage = self.solve(rhs, self.bdf2_matrix if bdf2 else None)
         # After a successful solve, store the new branch voltages for the next
         # interval. This array covers all branches for simple indexing; only
         # capacitor entries are read as capacitor history. Then advance time.
@@ -800,6 +1197,13 @@ class TimeDomain:
             junction = branch @ self.state - model.resistance * self.state[row]
             self.previous_diode_charge[i] = diode_charge(model, junction)[0]
         if self.step is not None:
+            self.older_capacitor_voltage = previous
+            self.older_inductor_current = currents
+            self.history_ready = True
+            # After a pulse corner BDF2 restarts behind BDF2_RESTART_STEPS damped BE steps:
+            # history straddling the source's kink makes stiff RC/RL nodes (h/tau > 0.5) ring
+            # past the source's levels.
+            self.be_restart = BDF2_RESTART_STEPS if corner else max(0, self.be_restart - 1)
             self.time += self.step
         return voltage
 

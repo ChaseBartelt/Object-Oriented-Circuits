@@ -9,3 +9,8 @@ op1(level, out, out);  # Ideal amplifier: the feedback connections determine thi
 Rload(1k) between(out, 0);
 measure = V level 0;
 measure = V out 0;
+
+
+# @ooc-layout-begin padding=2
+# {"version":1,"mode":"auto","layouts":[[null,"auto",{"symbols":[["P1","P",["supply","level","0"],[2.5,0.0],[6.5,0.0],"+"],["V1","V",["supply","0"],[2.75,0.75],[1.25,0.75],"+"],["op1","O",["level","out","out","0"],[6.0,-0.25],[8.5,-0.25],"+"],["Rload","R",["out","0"],[8.5,-0.25],[10.5,-0.25],"+"]],"wires":{"0":[[[1.25,0.75],[1.5,0.75]]],"level":[[[6.0,0.0],[6.5,0.0]]],"out":[[[6.0,-1.25],[6.0,-0.5]],[[6.0,-1.25],[8.5,-1.25]],[[8.5,-1.25],[8.5,-0.25]]],"supply":[[[2.5,0.75],[2.75,0.75]]]},"junctions":{},"labels":{},"grounds":[[1.5,0.75],[2.5,-0.75],[10.5,-0.25]],"ground_names":[],"ground_rotations":[[[2.5,-0.75],1],[[1.5,0.75],1],[[10.5,-0.25],3]],"connectors":[],"boundary":{},"rotations":{},"crossings":[],"label_offsets":[],"pin_grid":0.25}]],"logic":{"schematic":{},"simulation":{}}}
+# @ooc-layout-end

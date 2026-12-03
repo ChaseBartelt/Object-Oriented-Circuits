@@ -37,6 +37,7 @@ from circuitlab.layout.checks import mark_crossings as _mark_crossings
 from circuitlab.layout.grid import align_layout
 from circuitlab.layout.package_stages import package_stage_layout
 from circuitlab.layout.parallel_banks import align_parallel_banks
+from circuitlab.layout.rails import label_rails, rail_nets, restore_rails, split_rails
 from circuitlab.layout.route_quality import crossing_count, wire_length
 from circuitlab.layout.search import (
     circuit_instance_cells, evolve_placements, feedback_pairs, feedback_stage_cells, placement_penalty,
@@ -50,12 +51,19 @@ from circuitlab.model.graph import CircuitError
 SYMBOL_WIDTH = 4.3
 LANE_PITCH = 0.46
 TRACK_PITCH = 0.96
+# Largest circuit for which a second general drawing is built and compared with the first.
+ALTERNATIVE_PARTS = 40
 
 
 # Try readable topology-specific views, then general routing, and validate the chosen
 # geometry against the original electrical net identities.
-def schematic_layout(circuit, labels, mode):
-    """Choose a layout and check that its visible connections preserve the graph."""
+def schematic_layout(circuit, labels, mode, alternatives=None):
+    """Choose a layout and check that its visible connections preserve the graph.
+
+    When a list is passed as alternatives, (kind, builder) pairs for other valid drawings of the
+    same circuit are appended to it. A "rival" is a different drawing to finish and compare; a
+    "fallback" is the same drawing one step earlier, for when the chosen one cannot be gridded.
+    """
     if mode == "labeled":
         return labeled(circuit, labels)
     if mode == "auto":
@@ -71,23 +79,60 @@ def schematic_layout(circuit, labels, mode):
             if clear_of_bodies(edges, candidate):
                 return align_parallel_banks(circuit, candidate)
     parts = circuit.components
+    # Busy supply and reference nets become matching labels; the views above keep theirs wired.
+    rails = rail_nets(circuit) if mode == "auto" else ()
     if len(parts) > 64 or any(part.kind == "H" for part in parts):
         # Digital package previews have neither electrical parts nor their owners.
         analog = bool(circuit.owners) or any(part.kind != "H" for part in parts)
         drawing = fast_layout(circuit, labels, stack_packages=mode == "auto" and analog)
-        return align_parallel_banks(circuit, drawing) if mode == "auto" else drawing
+        if mode != "auto":
+            return drawing
+        drawing = align_parallel_banks(circuit, drawing)
+        # Stacked packages lose their shape when their supply pins stop sharing a net, so the
+        # parts stay where the wired drawing put them and only the rail wiring is cut back.
+        relabeled = label_rails(drawing, rails) if rails else None
+        return relabeled if relabeled is not None and preserves_nets(circuit, relabeled) else drawing
+    if rails:
+        # The general router draws the circuit again without its rails, which frees the space.
+        split, alias = split_rails(circuit, rails)
+        others = [] if alternatives is not None else None
+        drawing = restore_rails(circuit, _general_layout(split, labels, mode, others), alias)
+        if drawing is not None and preserves_nets(circuit, drawing):
+            for kind, build in others or ():
+                alternatives.append((kind, lambda build=build: restore_rails(circuit, build(), alias)))
+            return drawing
+    return _general_layout(circuit, labels, mode, alternatives)
+
+
+def _general_layout(circuit, labels, mode, alternatives=None):
+    parts = circuit.components
+
+    def tidy(layout, fallbacks=None):
+        # Keep direct series joins and rail geometry; accept only group moves that
+        # also survive the viewer's subsequent grid snap. Saved placements bypass
+        # this generator; dense packages retain fast_layout's existing margins.
+        drawing = compact_spacing(circuit, optimize_layout(circuit, layout), budget=12, grid_safe=True)
+        if mode != "auto":
+            return drawing
+        banked = align_parallel_banks(circuit, drawing)
+        if fallbacks is not None and banked is not drawing:
+            # Lining up banks can leave a drawing that no longer snaps to the viewer's grid.
+            fallbacks.append(("fallback", lambda: drawing))
+        return banked
+
+    compare = alternatives is not None and mode == "auto" and len(parts) <= ALTERNATIVE_PARTS
     conventional = compact(circuit, labels) or signal_flow(circuit)
     if conventional and preserves_nets(circuit, conventional):
         layout = conventional
     elif _inline_grounded_parts(circuit, component_pins(parts), (), shunts=False):
+        if compare:
+            alternatives.append(("rival", lambda: tidy(connected_layout(circuit, labels))))
         return fast_layout(circuit, labels)
     else:
+        if compare:
+            alternatives.append(("rival", lambda: fast_layout(circuit, labels)))
         layout = connected_layout(circuit, labels)
-    # Keep direct series joins and rail geometry; accept only group moves that
-    # also survive the viewer's subsequent grid snap. Saved placements bypass
-    # this generator; dense packages retain fast_layout's existing margins.
-    drawing = compact_spacing(circuit, optimize_layout(circuit, layout), budget=12, grid_safe=True)
-    return align_parallel_banks(circuit, drawing) if mode == "auto" else drawing
+    return tidy(layout, alternatives)
 
 
 def fast_layout(circuit, labels, *, boundary=(), shorten=True, stack_packages=False):

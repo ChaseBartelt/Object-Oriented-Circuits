@@ -46,10 +46,13 @@ class OscilloscopeTest(unittest.TestCase):
         scope.set_circuit(compile_circuit(SOURCE))
         self.assertFalse(scope.isHidden())
         self.assertEqual(scope.step.value(), 10)
-        scope.run.click()
-        self.assertEqual(scope.run.text(), "Pause")
-        self.collect_batch()
-        self.assertEqual(len(scope.waveform.samples), 12)
+        # Batches are wall-clock budgeted with the original 12 samples as a floor. The floor gives
+        # way once a batch has lasted a full budget, as a first batch on a slow machine can: not here.
+        with patch("circuitlab.viewer.scope.BATCH_BUDGET_S", 5.0):
+            scope.run.click()
+            self.assertEqual(scope.run.text(), "Pause")
+            self.collect_batch()
+        self.assertGreaterEqual(len(scope.waveform.samples), 12)
         for time, value in scope.waveform.samples:
             self.assertAlmostEqual(value, math.sqrt(8) * math.cos(math.tau * 1000 * time + math.pi / 6))
         scope.run.click()
@@ -148,7 +151,13 @@ class OscilloscopeTest(unittest.TestCase):
         self.assertIs(scope.simulation, simulation)
         self.assertTrue(scope.timer.isActive())
         self.assertGreaterEqual(simulation.time, elapsed)
-        self.assertEqual(tuple(scope.waveform.samples), tuple((time, value * 2) for time, value in before))
+        # Same recorded instants, read from the stored vin column (no re-solve). Values are
+        # compared to 1e-12 because the solver itself can differ from 2*out by one ULP after
+        # the first dozen samples, and batches now hold more than 12 samples.
+        switched = tuple(scope.waveform.samples)
+        self.assertEqual([time for time, _ in switched], [time for time, _ in before])
+        for (_, vin), (_, out) in zip(switched, before):
+            self.assertAlmostEqual(vin, 2 * out, places=12)
         self.collect_batch()
         for time, voltage in scope.waveform.samples:
             self.assertAlmostEqual(voltage, math.sqrt(2) * math.cos(math.tau * 1000 * time))

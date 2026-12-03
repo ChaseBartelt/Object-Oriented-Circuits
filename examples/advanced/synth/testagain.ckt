@@ -1,0 +1,38 @@
+f = 1k;
+
+// SIMULATION ONLY: these hidden sources represent the Seed's two audio
+// outputs. They are not extra voltage sources to install in the adapter.
+// Nominal zero-DC test tones; the real Seed's DC offset is not assumed here.
+chip Seed3AudioPins(Pin18_Audio_L, Pin19_Audio_R, Pin20_AGND) {
+    Vleft(0V | 0.1 Vrms) between(Pin18_Audio_L, Pin20_AGND);
+    Vright(0V | 0.05 Vrms) between(Pin19_Audio_R, Pin20_AGND);
+}
+
+chip StereoJack3p5mm(Tip_L, Ring_R, Sleeve_GND) {
+    RloadL(60k) between(Tip_L, Sleeve_GND);
+    RloadR(60k) between(Ring_R, Sleeve_GND);
+}
+
+main {
+    Seed3AudioPins(seed_left, seed_right, 0);
+
+    Cleft1(560nF) between(seed_left, jack_tip);
+    Cleft2(560nF) between(seed_left, jack_tip);
+    Cleft3(560nF) between(seed_left, jack_tip);
+
+    Cright1(560nF) between(seed_right, jack_ring);
+    Cright2(560nF) between(seed_right, jack_ring);
+    Cright3(560nF) between(seed_right, jack_ring);
+
+    StereoJack3p5mm(jack_tip, jack_ring, 0);
+
+    measure = V seed_left 0;
+    measure = V seed_right 0;
+    measure = V jack_tip 0;
+    measure = V jack_ring 0;
+}
+
+
+# @ooc-layout-begin padding=2
+# {"version":1,"mode":"auto","layouts":[[null,"auto",{"symbols":[["@method:0","H",["seed_left","seed_right","0"],[3,0],[17,0],"+"],["@method:1","H",["jack_tip","jack_ring","0"],[31,0],[43,0],"+"],["Cleft1","C",["seed_left","jack_tip"],[22,8],[24,8],"+"],["Cleft2","C",["seed_left","jack_tip"],[22,6],[24,6],"+"],["Cleft3","C",["seed_left","jack_tip"],[22,4],[24,4],"+"],["Cright1","C",["seed_right","jack_ring"],[22,-4],[24,-4],"+"],["Cright2","C",["seed_right","jack_ring"],[22,-6],[24,-6],"+"],["Cright3","C",["seed_right","jack_ring"],[22,-8],[24,-8],"+"]],"wires":{"seed_left":[[[3,0.5],[1,0.5]],[[1,0.5],[1,6]],[[1,6],[21,6]],[[21,8],[21,4]],[[21,8],[22,8]],[[21,6],[22,6]],[[21,4],[22,4]]],"seed_right":[[[3,-0.5],[1,-0.5]],[[1,-0.5],[1,-6]],[[1,-6],[21,-6]],[[21,-4],[21,-8]],[[21,-4],[22,-4]],[[21,-6],[22,-6]],[[21,-8],[22,-8]]],"jack_tip":[[[25,8],[25,4]],[[24,8],[25,8]],[[24,6],[25,6]],[[24,4],[25,4]],[[25,6],[27,6]],[[27,6],[27,0.5]],[[27,0.5],[31,0.5]]],"jack_ring":[[[25,-4],[25,-8]],[[24,-4],[25,-4]],[[24,-6],[25,-6]],[[24,-8],[25,-8]],[[25,-6],[27,-6]],[[27,-6],[27,-0.5]],[[27,-0.5],[31,-0.5]]],"0":[[[17,0.5],[18.5,0.5]],[[18.5,0.5],[18.5,-1.5]],[[18.5,-1.5],[45,-1.5]],[[45,-1.5],[45,0.5]],[[45,0.5],[43,0.5]]]},"junctions":{"0":[[45,0.5]]},"labels":{},"grounds":[[45,0.5]],"ground_names":[],"ground_rotations":[[[45,0.5],3]],"connectors":[],"boundary":{},"rotations":{},"crossings":[["jack_ring",[27,-6],[27,-0.5],[-1.5]]],"label_offsets":[]}]]}
+# @ooc-layout-end

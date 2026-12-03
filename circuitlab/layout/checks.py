@@ -92,6 +92,10 @@ def clear_package_wires(drawing, edges=None, *, underside=None):
     return not any(segment_intersects_box(edge, a, b) for edge in edges for a, b in bounds)
 
 
+# Largest distance a symbol body extends past the square spanned by its two terminals.
+BODY_REACH = 2.5
+
+
 def clear_of_bodies(edges, layout, *, underside=None):
     """Keep segments outside symbol bodies and the clearance around packages."""
     if underside is True:
@@ -102,13 +106,31 @@ def clear_of_bodies(edges, layout, *, underside=None):
         edges, _ = _partition(edges, list(chain.from_iterable(layout.underside_wires.values())))
     if not clear_package_wires(layout, edges, underside=False):
         return False
+    if not edges:
+        return True
+    # Routing trials call this thousands of times with a few segments: skip every body that is
+    # nowhere near them before working out its exact outline.
+    spans = [(min(x1, x2) - 1e-8, max(x1, x2) + 1e-8, min(y1, y2) - 1e-8, max(y1, y2) + 1e-8, edge)
+             for edge in edges for (x1, y1), (x2, y2) in (edge,)]
+    low_x, high_x = min(span[0] for span in spans), max(span[1] for span in spans)
+    low_y, high_y = min(span[2] for span in spans), max(span[3] for span in spans)
     for symbol in layout.symbols:
-        part = symbol[0]
+        part, (ax, ay), (bx, by), _ = symbol
         if part.kind == "H":
             continue
+        # No body reaches further than BODY_REACH beyond its terminals, however it is turned.
+        reach = max(abs(ax - bx), abs(ay - by)) / 2 + BODY_REACH
+        x, y = (ax + bx) / 2, (ay + by) / 2
+        if x + reach < low_x or x - reach > high_x or y + reach < low_y or y - reach > high_y:
+            continue
         a, b = symbol_bounds(symbol, layout.rotations.get(part.name, 0), body_only=True)
-        if any(segment_intersects_box(edge, a, b) for edge in edges):
-            return False
+        left, right = (a[0], b[0]) if a[0] <= b[0] else (b[0], a[0])
+        bottom, top = (a[1], b[1]) if a[1] <= b[1] else (b[1], a[1])
+        for x_low, x_high, y_low, y_high, edge in spans:
+            if x_high < left or x_low > right or y_high < bottom or y_low > top:
+                continue
+            if segment_intersects_box(edge, a, b):
+                return False
     return True
 
 

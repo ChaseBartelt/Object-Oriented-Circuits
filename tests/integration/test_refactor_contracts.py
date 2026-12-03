@@ -9,7 +9,7 @@ parity suite's tolerances (rtol=1e-9, atol=1e-11).
 # The fixed fixtures are independent historical expectations, not regenerated implementation
 # output. Preserve names, scopes, values, pin order, and saved geometry across refactoring.
 
-from dataclasses import asdict
+from dataclasses import asdict, fields
 import json
 from pathlib import Path
 import unittest
@@ -24,6 +24,7 @@ from circuitlab.layout.checks import preserves_nets
 from circuitlab.language.linked import CHIP_LIBRARY
 from circuitlab.layout.persistence import pack_layout, read_placement, restore_layout, write_placement
 from circuitlab.exporters.spice import spice_netlist
+from circuitlab.model.graph import Component
 
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "refactor"
@@ -33,7 +34,7 @@ EXPECTED = json.loads((FIXTURES / "expectations.json").read_text(encoding="utf-8
 PART_DEFAULTS = {
     "wiper": "", "position": 0.5, "closed": False, "vplus": "", "vminus": "",
     "opamp": None, "behavior": None, "audio": None, "gain1": "", "gain8": "",
-    "bypass": "", "dc_only": False,
+    "bypass": "", "diode": None, "dc_only": False,
 }
 NETWORK_DEFAULTS = {
     "terminal_current": {}, "unavailable_components": [], "unavailable_nodes": [],
@@ -95,6 +96,12 @@ class RefactorContractsTest(unittest.TestCase):
                         instances=[{"signal_bindings": []} | instance for instance in graph["instances"]],
                     )
                     self.assertEqual(actual, reference)
+
+    def test_part_defaults_backfill_only_unrecorded_fields_with_component_defaults(self):
+        # Back-filling anything but a field's own default could hide a real graph change.
+        recorded = {key for case in EXPECTED["cases"].values() for part in case["graph"]["parts"] for key in part}
+        unrecorded = {item.name: item.default for item in fields(Component) if item.name not in recorded}
+        self.assertEqual(PART_DEFAULTS, serializable(unrecorded))
 
     def test_spice_export_preserves_names_values_and_terminal_order(self):
         for name in EXPECTED["cases"]:

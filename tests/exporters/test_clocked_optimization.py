@@ -24,8 +24,12 @@ def original_simulation(source, profile="ooc"):
 
 
 def set_state(sim, **values):
-    for name, value in values.items():
-        sim._values[sim._slots[name]] = value
+    # Registers are poked behind the simulator's back, so settle the wires that read them:
+    # the simulator only recomputes logic downstream of slots it knows have changed.
+    slots = [sim._slots[name] for name in values]
+    for slot, value in zip(slots, values.values()):
+        sim._values[slot] = value
+    sim._settle(slots)
 
 
 class ClockedOptimizationTest(unittest.TestCase):
