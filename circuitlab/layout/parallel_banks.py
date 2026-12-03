@@ -39,12 +39,25 @@ def parallel_bank_names(subject):
     return frozenset(name for bank in banks.values() if len(bank) > 1 for name in bank)
 
 
+def _pins(drawing, symbol):
+    return routed_pins(symbol, drawing.rotations.get(symbol[0].name, 0), drawing.pin_grid)
+
+
+def _bank_pins(drawing, bank):
+    """Return the pin contacts of the bank and those of every other part."""
+    names = {symbol[0].name for symbol in bank}
+    moving = [(net, clean_point(at)) for symbol in bank for net, at in _pins(drawing, symbol)]
+    stationary = [(net, clean_point(at)) for symbol in drawing.symbols if symbol[0].name not in names
+                  for net, at in _pins(drawing, symbol)]
+    return moving, stationary
+
+
 def _aligned_bank(drawing, bank):
     rows = defaultdict(list)
     columns = set()
     centers, upper_nets = set(), set()
     for symbol in bank:
-        first, last = routed_pins(symbol, drawing.rotations.get(symbol[0].name, 0), drawing.pin_grid)
+        first, last = _pins(drawing, symbol)
         if first[1][0] != last[1][0]:
             return False
         columns.add(first[1][0])
@@ -56,9 +69,7 @@ def _aligned_bank(drawing, bank):
         return False
     for net in rows:
         _, islands = physical_wire_islands(drawing, net)
-        contacts = [clean_point(at) for symbol in bank
-                    for name, at in routed_pins(symbol, drawing.rotations.get(symbol[0].name, 0), drawing.pin_grid)
-                    if name == net]
+        contacts = [clean_point(at) for symbol in bank for name, at in _pins(drawing, symbol) if name == net]
         if len({islands[at] for at in contacts}) != 1:
             return False
     left, right = min(columns), max(columns)
@@ -82,11 +93,7 @@ def _aligned_bank(drawing, bank):
 
 def _local_ground_marks(circuit, drawing, bank):
     """Collect ground marks belonging only to this bank's physical islands."""
-    names = {symbol[0].name for symbol in bank}
-    moving = [(net, clean_point(at)) for symbol in bank
-              for net, at in routed_pins(symbol, drawing.rotations.get(symbol[0].name, 0), drawing.pin_grid)]
-    stationary = [(net, clean_point(at)) for symbol in drawing.symbols if symbol[0].name not in names
-                  for net, at in routed_pins(symbol, drawing.rotations.get(symbol[0].name, 0), drawing.pin_grid)]
+    moving, stationary = _bank_pins(drawing, bank)
     stationary.extend((net, clean_point(at)) for net, at in drawing.boundary.items())
     stationary.extend((net, clean_point(at)) for net, at, *_ in drawing.connectors)
     marks = {}
@@ -102,11 +109,7 @@ def _local_ground_marks(circuit, drawing, bank):
 
 
 def _routes_without_bank(drawing, bank, moving_grounds=()):
-    names = {symbol[0].name for symbol in bank}
-    moving = [(net, clean_point(at)) for symbol in bank
-              for net, at in routed_pins(symbol, drawing.rotations.get(symbol[0].name, 0), drawing.pin_grid)]
-    stationary = [(net, clean_point(at)) for symbol in drawing.symbols if symbol[0].name not in names
-                  for net, at in routed_pins(symbol, drawing.rotations.get(symbol[0].name, 0), drawing.pin_grid)]
+    moving, stationary = _bank_pins(drawing, bank)
     routes = {}
     for net in {net for net, _ in moving}:
         fixed = route_anchors(drawing, net, stationary) - set(moving_grounds)
@@ -196,9 +199,8 @@ def align_parallel_banks(circuit, drawing, *, grid=.25):
     for bank in parallel_banks(drawing):
         if _aligned_bank(drawing, bank):
             continue
-        pins = [tuple(routed_pins(symbol, drawing.rotations.get(symbol[0].name, 0), drawing.pin_grid))
-                for symbol in bank]
-        first = pins[0]
+        names = {symbol[0].name for symbol in bank}
+        first = _pins(drawing, bank[0])
         upper_net = next((net for net, _ in first if net not in circuit.grounds), first[0][0])
         if not any(net in circuit.grounds for net, _ in first):
             upper_net = max(first, key=lambda pin: pin[1][1])[0]
@@ -239,7 +241,6 @@ def align_parallel_banks(circuit, drawing, *, grid=.25):
                     added = _rail_routes(trial, ((left, row), (right, row)), islands, strategy)
                     if added is None:
                         break
-                    names = {symbol[0].name for symbol in bank}
                     added.extend((at, (at[0], row)) for symbol in trial.symbols if symbol[0].name in names
                                  for name, at in routed_pins(symbol, 0, trial.pin_grid) if name == net and at[1] != row)
                     replace_route(trial, net, rest + added)

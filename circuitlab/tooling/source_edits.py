@@ -48,11 +48,14 @@ def source_target(circuit, name, root, source, read_source):
     line, path = circuit.component_lines.get(name), circuit.component_files.get(name, root)
     path = Path(path or root).resolve()
     text = source if path == Path(root).resolve() else read_source(path)
-    rows = text.splitlines(keepends=True)
+    # Number lines as the compiler does, after masking: a form feed or Unicode line
+    # separator inside a comment is not a break. Masking keeps every offset.
+    masked = mask_comments(text)
+    rows = masked.splitlines(keepends=True)
     if not line or not 1 <= line <= len(rows):
         raise ValueError('This generated component has no editable source statement. Edit its definition in the IDE.')
     offset = sum(map(len, rows[:line-1]))
-    code = mask_comments(text).splitlines()[line-1]
+    code = masked.splitlines()[line-1]
     key = name.casefold()
     matches = []
     for pattern in (PLACED, DIODE_ENTRY, GROUP_PART, ASSIGN, LEGACY, CALL):

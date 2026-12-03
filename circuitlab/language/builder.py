@@ -361,7 +361,7 @@ class Compiler:
             self.circuit.perfboard = parse_perfboard(text, line=line, path=binding.path)
             return
         if self.math_block is not None:
-            digital, opened, priority = self.math_block
+            digital, _, priority = self.math_block
             declaration = PROPERTY_DECLARATION.fullmatch(text)
             if self.properties_open is not None:
                 if text == "}":
@@ -1463,7 +1463,7 @@ class Compiler:
             peak, phase = -peak, phase % 360 - 180
         for name, value in (
             (f"{key}pk", peak),
-            ("w", float(omega)),
+            ("w", real(scalar(omega, "rad/s"))),
             (f"phase{key}", phase),
         ):
             if name not in self.circuit.known:

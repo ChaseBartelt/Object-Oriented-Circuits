@@ -346,10 +346,8 @@ def restore_layout(record, circuit, boundary, *, editable_perfboard=False):
             if a == b:
                 return None
             wiring_positions[name] = (a, b, rotation(turns))
-        if not wires_visible and (
-                len(symbols) != len(parts)
-                or {part.name for part, *_ in symbols} != parts.keys()
-                or wiring_positions.keys() != parts.keys()):
+        every_part_once = len(symbols) == len(parts) and {part.name for part, *_ in symbols} == parts.keys()
+        if not wires_visible and not (every_part_once and wiring_positions.keys() == parts.keys()):
             return None
         wires = {net: [(point(a), point(b)) for a, b in edges]
                  for net, edges in record["wires"].items()}
@@ -358,6 +356,7 @@ def restore_layout(record, circuit, boundary, *, editable_perfboard=False):
         hidden_wires = assigned_routes("hidden_wires", wires, known_nets)
         if underside_wires is None or hidden_wires is None:
             return None
+        grounds = [point(p) for p in record["grounds"]]
         drawing = Layout(
             pin_grid=grid,
             compact_labels=frozenset(compact_labels),
@@ -369,9 +368,14 @@ def restore_layout(record, circuit, boundary, *, editable_perfboard=False):
             symbols=symbols,
             positions={part.name: a for part, a, _, _ in symbols},
             rotations={name: rotation(turns) for name, turns in record["rotations"].items()},
-            grounds=[point(p) for p in record["grounds"]],
-            ground_names={point(p): net for p, net in record["ground_names"]},
-            ground_rotations={point(p): rotation(turns) for p, turns in record["ground_rotations"]},
+            grounds=grounds,
+            # A name or rotation left behind by a ground that no longer exists is dropped:
+            # edits that move grounds expect every such entry to belong to one.
+            ground_names={p: net for p, net in ((point(p), net) for p, net in record["ground_names"])
+                          if p in grounds},
+            ground_rotations={p: turns for p, turns in ((point(p), rotation(turns))
+                                                        for p, turns in record["ground_rotations"])
+                              if p in grounds},
             connectors=[(net, point(p), name, bool(left), bool(below))
                         for net, p, name, left, below in record["connectors"]],
             wires=wires,
@@ -384,6 +388,8 @@ def restore_layout(record, circuit, boundary, *, editable_perfboard=False):
             label_offsets={
                 tuple(key): point(offset) for key, offset in record.get("label_offsets", ())
                 if isinstance(key, (list, tuple)) and len(key) >= 2 and isinstance(key[0], str)
+                # Ground and connector captions are keyed by a position that later edits move.
+                and (key[0] not in ("ground", "connector") or point(key[1:]))
             },
         )
         if drawing.boundary.keys() <= set(boundary):
@@ -399,9 +405,7 @@ def restore_layout(record, circuit, boundary, *, editable_perfboard=False):
             if before_repair is not None:
                 drawing = remap_wire_layers(before_repair, drawing)
                 drawing = remap_hidden_wires(before_repair, drawing)
-            if (editable_perfboard and circuit.perfboard is not None and grid == 1
-                    and len(symbols) == len(parts)
-                    and {part.name for part, *_ in symbols} == parts.keys()):
+            if editable_perfboard and circuit.perfboard is not None and grid == 1 and every_part_once:
                 # Retain unfinished board placements so users can reopen and
                 # repair them. The viewer revalidates their fit and routing.
                 return drawing

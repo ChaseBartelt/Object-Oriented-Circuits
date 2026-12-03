@@ -11,7 +11,7 @@ from scipy import linalg
 
 from circuitlab.model.graph import CircuitError, ground_references
 from circuitlab.model.potentiometer import expand_potentiometers
-from circuitlab.math.results import Network, SimulationBackend, fold_potentiometers
+from circuitlab.math.results import Network, fold_potentiometers
 from circuitlab.math.behavioral import expand_math, fold_math, linear_form
 from circuitlab.math.audio import expand_audio, fold_audio
 from circuitlab.math.opamps import common_inputs, common_inverse, common_results, has_output_limits, validate_common_ranges
@@ -57,6 +57,11 @@ def solve_system(matrix, rhs, scale):
         # space. A consistent RHS must be orthogonal to all of them: U0^H*b=0.
         # The conjugate transpose is required for complex AC equations.
         null = left[:, singular <= tolerance]
+        # SVD roundoff leaves entries near machine epsilon where a null vector is
+        # structurally zero. Clear them: against a source row elsewhere in b (a source
+        # inside a floating loop) such an entry would exceed the cancellation-relative
+        # bound below and report a merely floating circuit as contradictory.
+        null[np.abs(null) <= tolerance] = 0
         # Compare each projected residual to its own contribution-magnitude
         # scale |U0|^T*|b|. A significant nonzero projection means contradictory
         # equations, rather than merely an undetermined current or floating voltage.
@@ -97,17 +102,12 @@ class NodalBackend:
         circuit.require_models()
         circuit.require_values()
         original = circuit
-        if circuit.comparators:
-            if ac or port:
-                raise CircuitError("Behavioral comparators require native DC or time simulation; AC/port linearization is not implemented.",
-                                   code="UnsupportedComponent")
-            from circuitlab.math.nonlinear import TimeDomain
-            components = [replace(p,value=p.dc) if circuit.mode == "mixed" and p.kind in "VI" else p
-                          for p in circuit.components]
-            return TimeDomain(replace(circuit,mode="dc",components=components)).operating_point()
         limited = next((p for p in circuit.components if p.kind == "O" and has_output_limits(p.opamp)), None)
-        if limited is not None:
+        if circuit.comparators or limited is not None:
             if ac or port:
+                if circuit.comparators:
+                    raise CircuitError("Behavioral comparators require native DC or time simulation; "
+                                       "AC/port linearization is not implemented.", code="UnsupportedComponent")
                 raise CircuitError("Op-amp output limits require DC or time simulation. "
                                    "Use SPICE for AC linearization around a biased operating point or port analysis.",
                                    circuit.component_lines.get(limited.name), "UnsupportedComponent",
@@ -120,8 +120,7 @@ class NodalBackend:
 
             return TimeDomain(replace(circuit, mode="dc", components=components)).operating_point()
         audio_circuit = expand_audio(circuit)
-        circuit = audio_circuit
-        circuit = expand_math(circuit)
+        circuit = expand_math(audio_circuit)
         # Replace each potentiometer with its high/wiper and wiper/low legs.
         # Endpoint legs become exact zero-volt constraints. Keep the index map
         # so public currents/powers can later be folded into source component order.

@@ -96,9 +96,11 @@ class HoverRenderer:
         text += "\nRepresentative connected path (not a simulation)."
         if len(names) > 24:
             return {"text": text + f"\n{len(names)} connected components; open the schematic to inspect this path."}
+        # Equations and model issues name their owner by instance index, so they leave with
+        # the instances; the flat preview draws neither.
         traced = replace(
             circuit, components=[part for part in circuit.components if part.name in names],
-            groups=[], instances=[], owners={},
+            groups=[], instances=[], owners={}, behavior=[], model_issues=[],
             wire_taps=[tap for tap in circuit.wire_taps if tap.component in names],
         )
         self.view.clear()

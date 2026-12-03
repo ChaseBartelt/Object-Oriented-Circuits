@@ -25,9 +25,11 @@ def _shift(point, delta):
 def move_symbol(circuit, original, name, delta, *, diagonal=False, rotate=0, align_axis=None, ground_islands=()):
     """Move or rotate one symbol and reroute the leads to its pins."""
     i, symbol = next(
-        (i, symbol) for i, symbol in enumerate(original.symbols)
-        if symbol[0].name == name
+        ((i, symbol) for i, symbol in enumerate(original.symbols) if symbol[0].name == name),
+        (None, None),
     )
+    if symbol is None:
+        return None
     part, a, b, top = symbol
     moved = part, _shift(a, delta), _shift(b, delta), top
     previous_turns = original.rotations.get(name, 0)
@@ -312,7 +314,9 @@ def symbol_terminal_offsets(drawing, name):
 
 def symbol_wire_alignments(drawing, name):
     """Find offsets that place the symbol's pins on their connected wire runs."""
-    symbol = next(symbol for symbol in drawing.symbols if symbol[0].name == name)
+    symbol = next((symbol for symbol in drawing.symbols if symbol[0].name == name), None)
+    if symbol is None:
+        return None, {}
     _, a, b, _ = symbol
     turns = drawing.rotations.get(name, 0)
     axis = wire_axis((a, b))

@@ -222,7 +222,10 @@ def _diagnostic(editor, error):
     source = editor.source if path == editor.path else editor.reads.get(_key(path))
     if source is None:
         source = editor.read(path) if path else editor.source
-    lines = source.splitlines() or [""]
+    # Count lines and offsets as the editor does (see _range): \r\n is one break, and the form
+    # feeds or Unicode separators that splitlines() also honours do not start a line.
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
+    lines = source.removesuffix("\n").split("\n")
     line = min(max(0, (issue.line or 1) - 1), len(lines) - 1)
     text = lines[line]
     start = len(text) - len(text.lstrip())

@@ -32,17 +32,17 @@ def excluded_parts(circuit):
     return frozenset(selected)
 
 
-def _bounds(symbol):
-    first, last = symbol_bounds(symbol, 0, body_only=True)
-    pins = [at for _, at in routed_pins(symbol, 0, 1)]
+def _bounds(symbol, turns=0, grid=1):
+    first, last = symbol_bounds(symbol, turns, body_only=True)
+    pins = [at for _, at in routed_pins(symbol, turns, grid)]
     return (min(first[0], last[0], *(p[0] for p in pins)),
             min(first[1], last[1], *(p[1] for p in pins)),
             max(first[0], last[0], *(p[0] for p in pins)),
             max(first[1], last[1], *(p[1] for p in pins)))
 
 
-def _holes(symbol):
-    left, bottom, right, top = _bounds(symbol)
+def _holes(bounds):
+    left, bottom, right, top = bounds
     return {(x, y) for x in range(ceil(left - 1e-7), floor(right + 1e-7) + 1)
             for y in range(ceil(bottom - 1e-7), floor(top + 1e-7) + 1)}
 
@@ -73,12 +73,12 @@ def _symbol(part, x, top, *, vertical=False, first=None):
 def _fits(symbols, occupied, columns, rows):
     used = set()
     for symbol in symbols:
-        holes = _holes(symbol)
+        left, bottom, right, top = bounds = _bounds(symbol)
+        holes = _holes(bounds)
         if (not holes or holes & (occupied | used)
                 or any(x < 0 or x >= columns or y > 0 or y <= -rows for x, y in holes)):
             return None
         # Body edges may sit within the half-hole margin, but not beyond it.
-        left, bottom, right, top = _bounds(symbol)
         if left < -.5 or right > columns - .5 or top > .5 or bottom < -rows + .5:
             return None
         used.update(holes)
@@ -267,9 +267,8 @@ def _island_barriers(groups, owner):
             for edge in chain(group["edges"], ((at, at) for at in group["points"]))]
 
 
-def _route(circuit, drawing, boundary, *, editable=False, nets=None, groups=None, targets=None, extent=()):
+def _route(circuit, drawing, groups, *, editable=False, targets=None, extent=()):
     """Route on a half-hole grid, reserving bodies and crossing wires cleanly."""
-    groups = _routing_groups(drawing, drawing) if groups is None else groups
     coordinates = [at for group in groups.values() for at in group["points"]]
     coordinates.extend(at for edges in drawing.wires.values() for edge in edges for at in edge)
     coordinates.extend(extent)
@@ -277,8 +276,6 @@ def _route(circuit, drawing, boundary, *, editable=False, nets=None, groups=None
     pins = {owner: [tuple(round(value * scale) for value in at) for at in group["points"]]
             for owner, group in groups.items()}
     selected = pins.keys() if targets is None else pins.keys() & targets
-    if nets is not None:
-        selected = [owner for owner in selected if owner[0] in nets]
     for owner in selected:
         group = groups[owner]
         for at, snapped in zip(group["points"], pins[owner]):
@@ -458,9 +455,8 @@ def _direct_connection(drawing, net, start, end, *, barriers=()):
     return best[1]
 
 
-def _fallback_connections(drawing, groups=None):
+def _fallback_connections(drawing, groups):
     """Finish missing connections without replacing existing valid tracks."""
-    groups = _routing_groups(drawing, drawing) if groups is None else groups
     for owner, group in sorted(groups.items(), key=lambda item: -len(item[1]["points"])):
         net = group["net"]
         points = list(dict.fromkeys(group["points"]))
@@ -492,7 +488,7 @@ def reroute_perfboard(circuit, drawing, *, editable=True, reference=None):
     fresh = replace(drawing, wires={}, crossings={}, junctions={}, labels=dict(drawing.labels))
     try:
         extent = [at for edges in (reference or drawing).wires.values() for edge in edges for at in edge]
-        routed = _route(circuit, fresh, tuple(drawing.boundary), editable=editable, groups=groups, extent=extent)
+        routed = _route(circuit, fresh, groups, editable=editable, extent=extent)
     except CircuitError:
         if not editable:
             raise
@@ -565,7 +561,13 @@ def _transform_parts(circuit, original, symbols, rotations):
                 group["edges"] = []
     for net in affected:
         drawing.wires[net] = [edge for owner, group in groups.items() if owner[0] == net for edge in group["edges"]]
-    return _route(circuit, drawing, tuple(drawing.boundary), editable=True, groups=groups, targets=targets)
+    return _route(circuit, drawing, groups, editable=True, targets=targets)
+
+
+def _refuse(circuit, message):
+    specification = circuit.perfboard
+    raise CircuitError(message, specification.line if specification else None,
+                       path=specification.path if specification else None)
 
 
 def move_perfboard_parts(circuit, original, names, delta):
@@ -592,7 +594,9 @@ def rotate_perfboard_part(circuit, original, name, turns, *, route=True):
         rotations[name] = rotation
     else:
         rotations.pop(name, None)
-    symbol = next(symbol for symbol in original.symbols if symbol[0].name == name)
+    symbol = next((symbol for symbol in original.symbols if symbol[0].name == name), None)
+    if symbol is None:
+        _refuse(circuit, f'Part "{name}" is not in this perfboard layout.')
     anchor = routed_pins(symbol, rotation, original.pin_grid)[0][1]
     dx, dy = (round(value) - value for value in anchor)
     symbols = [(part, (a[0] + dx, a[1] + dy), (b[0] + dx, b[1] + dy), top)
@@ -605,26 +609,20 @@ def rotate_perfboard_part(circuit, original, name, turns, *, route=True):
 
 def resize_perfboard_part(circuit, original, name, holes, *, route=True):
     """Set endpoint-inclusive hole length while keeping the first contact fixed."""
-    specification = circuit.perfboard
-
-    def invalid(message):
-        raise CircuitError(message, specification.line if specification else None,
-                           path=specification.path if specification else None)
-
-    if specification is None:
-        invalid("Adjust length is available for parts placed on a perfboard.")
+    if circuit.perfboard is None:
+        _refuse(circuit, "Adjust length is available for parts placed on a perfboard.")
     if not isinstance(holes, int) or isinstance(holes, bool) or not 3 <= holes <= 256:
-        invalid("Part length must be an integer from 3 to 256 hole positions, including both contacts.")
+        _refuse(circuit, "Part length must be an integer from 3 to 256 hole positions, including both contacts.")
     symbol = next((symbol for symbol in original.symbols if symbol[0].name == name), None)
     if symbol is None:
-        invalid(f'Part "{name}" is not in this perfboard layout.')
+        _refuse(circuit, f'Part "{name}" is not in this perfboard layout.')
     if symbol[0].kind not in TWO_TERMINAL:
-        invalid("Adjust length is available for two-terminal parts such as resistors and capacitors.")
+        _refuse(circuit, "Adjust length is available for two-terminal parts such as resistors and capacitors.")
     turns = original.rotations.get(name, 0)
     (_, first), (_, second) = routed_pins(symbol, turns, original.pin_grid)
     dx, dy = second[0] - first[0], second[1] - first[1]
     if (dx and dy) or not (dx or dy):
-        invalid("Keep the part contacts on a horizontal or vertical axis before adjusting length.")
+        _refuse(circuit, "Keep the part contacts on a horizontal or vertical axis before adjusting length.")
     span = abs(dx) + abs(dy)
     if abs(span - (holes - 1)) < 1e-7:
         return original
@@ -645,10 +643,7 @@ def _transform_selection(circuit, original, names, transform, *, route):
         return original
     missing = selected - {symbol[0].name for symbol in original.symbols}
     if missing:
-        specification = circuit.perfboard
-        raise CircuitError(f'Part "{sorted(missing)[0]}" is not in this perfboard layout.',
-                           specification.line if specification else None,
-                           path=specification.path if specification else None)
+        _refuse(circuit, f'Part "{sorted(missing)[0]}" is not in this perfboard layout.')
     drawing = original
     for symbol in original.symbols:
         if symbol[0].name in selected:
@@ -683,10 +678,9 @@ def valid_perfboard_layout(circuit, drawing, *, wiring=True):
         part = symbol[0]
         turns = drawing.rotations.get(part.name, 0)
         contacts = [at for _, at in routed_pins(symbol, turns, drawing.pin_grid)]
+        # Rotations preserve the occupancy rectangle, recomputed in world space.
+        left, bottom, right, top = bounds = _bounds(symbol, turns, drawing.pin_grid)
         if part.name in off_board:
-            lo, hi = symbol_bounds(symbol, turns, body_only=True)
-            left, right = min(lo[0], hi[0], *(p[0] for p in contacts)), max(lo[0], hi[0], *(p[0] for p in contacts))
-            bottom, top = min(lo[1], hi[1], *(p[1] for p in contacts)), max(lo[1], hi[1], *(p[1] for p in contacts))
             if not (right < -.5 or left > spec.column_count - .5 or top < -spec.row_count + .5 or bottom > .5):
                 return False
             continue
@@ -701,16 +695,11 @@ def valid_perfboard_layout(circuit, drawing, *, wiring=True):
             a, b = contacts
             if a[0] != b[0] and a[1] != b[1] or abs(a[0] - b[0]) + abs(a[1] - b[1]) < 2:
                 return False
-        # Rotations preserve the occupancy rectangle, recomputed in world space.
-        first, last = symbol_bounds(symbol, turns, body_only=True)
-        left, bottom = min(first[0], last[0], *(p[0] for p in contacts)), min(first[1], last[1], *(p[1] for p in contacts))
-        right, top = max(first[0], last[0], *(p[0] for p in contacts)), max(first[1], last[1], *(p[1] for p in contacts))
-        holes = {(x, y) for x in range(ceil(left - 1e-7), floor(right + 1e-7) + 1)
-                 for y in range(ceil(bottom - 1e-7), floor(top + 1e-7) + 1)}
+        holes = _holes(bounds)
         if holes & occupied or left < -.5 or right > spec.column_count - .5 or top > .5 or bottom < -spec.row_count + .5:
             return False
         occupied.update(holes)
-    if not wiring or not getattr(drawing, "wires_visible", True):
+    if not wiring or not drawing.wires_visible:
         return True
     edges = [edge for route in drawing.wires.values() for edge in route]
     return preserves_nets(circuit, drawing) and clear_of_bodies(edges, drawing)
@@ -743,7 +732,7 @@ def perfboard_issues(circuit, drawing):
             spec.line, "PerfboardFit", path=spec.path,
         ))
     edges = [edge for route in drawing.wires.values() for edge in route]
-    if getattr(drawing, "wires_visible", True) and (
+    if drawing.wires_visible and (
             not preserves_nets(circuit, drawing) or not clear_of_bodies(edges, drawing)):
         issues.append(CircuitError(
             "Some perfboard connections are obstructed. The circuit is still shown; "

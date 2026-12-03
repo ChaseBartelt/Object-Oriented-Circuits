@@ -67,13 +67,6 @@ _LARGEST = math.nextafter(math.inf, 0)
 
 # --------------------------------------------------------------------------- 1-2-5 and SI text
 
-def _ladder(x):
-    """Return (exponent, mantissa index) of the 1-2-5 value at or below x."""
-    exponent = math.floor(math.log10(x))
-    mantissa = x / 10 ** exponent
-    return exponent, mantissa
-
-
 def _clean(value):
     # 2*10**-1 is 0.2 exactly as printed; trim float noise so ladders stay comparable.
     return float(f"{value:.12g}")
@@ -85,7 +78,7 @@ def nice_125(x, direction="ceil"):
         if x == math.inf:
             return _LARGEST
         raise ValueError("nice_125 needs a finite positive value")
-    exponent, _ = _ladder(x)
+    exponent = math.floor(math.log10(x))
     candidates = [_clean(m * 10.0 ** e) for e in (exponent - 1, exponent, exponent + 1) for m in (1, 2, 5)]
     candidates = [c for c in candidates if math.isfinite(c) and c > 0]
     tolerance = 1e-9
@@ -476,9 +469,9 @@ def stimulus_from_circuit(circuit):
         frequency = None
     try:
         parts = _expanded_parts(circuit)
-    except CircuitError:
-        return Stimulus()
     except Exception:
+        # Not only CircuitError: TimeDomain repeats this expansion at Run, where the scope reports
+        # whatever it raises. Here a failure only means there is no stimulus to follow.
         return Stimulus()
     ac = frequency is not None and any(
         part.kind in {"V", "I"} and not part.dc_only and _nonzero(part.value) for part in parts)
@@ -569,6 +562,11 @@ def default_timebase(stimulus):
     return nice_125(2 * period / TIME_DIVISIONS, "ceil")
 
 
+def _pulse_edge(rise, fall, width):
+    """h_edge: the smallest positive one of rise/2, fall/2 and width/4, or 0 without any."""
+    return min((value for value in (rise / 2, fall / 2, width / 4) if value > 0), default=0.0)
+
+
 def auto_step(stimulus, timebase):
     """Solver step from the stimulus and the timebase, plus warning notes (§5.1)."""
     span = timebase.span
@@ -578,11 +576,9 @@ def auto_step(stimulus, timebase):
         candidates.append(1 / (POINTS_PER_PERIOD * stimulus.frequency))
     if stimulus.pulses:
         pulse_steps = []
-        for delay, rise, fall, width, period, *_ in stimulus.pulses:
-            parts = [value for value in (rise / 2, fall / 2, width / 4) if value > 0]
-            edge = min(parts) if parts else 0.0
+        for _, rise, fall, width, period, *_ in stimulus.pulses:
             pulse_steps.append(min(period / 200 if period > 0 else math.inf,
-                                   max(edge, span / EDGE_POINTS_PER_SCREEN)))
+                                   max(_pulse_edge(rise, fall, width), span / EDGE_POINTS_PER_SCREEN)))
         candidates.append(min(pulse_steps))
     stimulus_step = min(candidates) if candidates else DC_DEFAULT_STEP
     step = min(stimulus_step, span / POINTS_PER_SCREEN)
@@ -597,10 +593,7 @@ def auto_step(stimulus, timebase):
 
 def edge_note(stimulus, step):
     """'edges faster than step' when a pulse's h_edge = min(rise/2, fall/2, width/4) < step."""
-    edges = []
-    for _, rise, fall, width, *_ in stimulus.pulses:
-        parts = [value for value in (rise / 2, fall / 2, width / 4) if value > 0]
-        edges.append(min(parts) if parts else 0.0)
+    edges = [_pulse_edge(rise, fall, width) for _, rise, fall, width, *_ in stimulus.pulses]
     if edges and min(edges) < step * (1 - 1e-9):
         rise = min(p[1] for p in stimulus.pulses)
         return f"edges faster than step (rise {format_si(rise, 's', 3)}, step {format_si(step, 's', 3)})"
@@ -751,8 +744,7 @@ class SampleBuffer:
             index += self.count
         if not 0 <= index < self.count:
             raise IndexError("sample index out of range")
-        physical = (self.start + index) % len(self.times)
-        return physical
+        return (self.start + index) % len(self.times)
 
     def find_time(self, t):
         """Logical index of a sample with exactly this time, or None."""
@@ -1105,7 +1097,9 @@ def edge_crossings(times, values, level, slope=+1, hysteresis=0.0, armed=False):
     before, after = valid - 1, valid
     dv = v[after] - v[before]
     with np.errstate(divide="ignore", invalid="ignore"):
-        fraction = np.where(dv != 0, (level - v[before]) / dv, 1.0)
+        fraction = (level - v[before]) / dv
+    # 0/0 on a flat step, inf/inf beside an infinite sample: the level is reached at the later one.
+    fraction = np.where(np.isnan(fraction), 1.0, fraction)
     crossing = t[before] + np.clip(fraction, 0, 1) * (t[after] - t[before])
     return crossing, armed_end
 
@@ -1428,12 +1422,15 @@ def _format_times(positions, values, step):
     return [(x, _label_number(v, scale, decimals)) for x, v in zip(positions, values)], unit
 
 
+def _unit_scale(unit):
+    """Seconds in one axis unit: 1e-3 for 'ms'."""
+    return 10.0 ** next((e for e, p in _PREFIXES.items() if p == unit[:-1]), 0)
+
+
 def time_unit_for(sweep, seconds_per_div, every=1):
     """(unit text, scale seconds) used by the axis, hover and cursor readouts."""
-    labels, unit, _ = time_labels(sweep, seconds_per_div, every)
-    prefix = unit[:-1]
-    exponent = next((e for e, p in _PREFIXES.items() if p == prefix), 0)
-    return unit, 10.0 ** exponent
+    _, unit, _ = time_labels(sweep, seconds_per_div, every)
+    return unit, _unit_scale(unit)
 
 
 def time_readout(sweep, seconds_per_div, t, every=1):
@@ -1444,9 +1441,7 @@ def time_readout(sweep, seconds_per_div, t, every=1):
     carry a '+t0' header suffix), so late in a long run every pixel still reads differently.
     """
     labels, unit, suffix = time_labels(sweep, seconds_per_div, every)
-    prefix = unit[:-1]
-    exponent = next((e for e, p in _PREFIXES.items() if p == prefix), 0)
-    scale = 10.0 ** exponent
+    scale = _unit_scale(unit)
     decimals = max((len(text.split(".")[1]) if "." in text else 0 for _, text in labels), default=0) + 2
     decimals = min(12, decimals)
     if not sweep.absolute:

@@ -280,7 +280,7 @@ def compile_scope_equations(rows, properties, *, issues=None, unresolved=()):
         if identifier in cache:
             return cache[identifier]
         row, expression = local_rows[identifier]
-        text, digital, binding, line, priority = row
+        _, digital, binding, line, _ = row
         if identifier in active:
             raise CircuitError("Cyclic internal variable dependency: " + " -> ".join((*active, identifier)) + ".",
                                line, path=binding.path)

@@ -3,16 +3,15 @@
 # A reproducible random sequence makes the optional search repeatable for the same input;
 # the connectivity checks still determine which candidates are acceptable.
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from random import Random
+
+from circuitlab.layout.automatic import series_runs
+from circuitlab.layout.geometry import component_pins
 
 
 def stacked_package_cells(circuit, initial):
     """Build compact chip-centered regions with sources above one package column."""
-    from collections import deque
-    from circuitlab.layout.automatic import series_runs
-    from circuitlab.layout.geometry import component_pins
-
     parts = circuit.components
     packages = [i for i in initial if parts[i].kind == "H"]
     if not packages:

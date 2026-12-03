@@ -157,16 +157,19 @@ def behavioral_opamp_subcircuit(name, model, powered):
             return f"max({expression},{bound(model.output_min)})"
         return f"min({expression},{bound(model.output_max)})"
 
+    def rate(node):
+        omega = _number(math.tau * (model.bandwidth or 1e15))
+        drive = f"{omega}*({signal}+({offset})-{_number(model.inverse_gain)}*V({node},return))"
+        if model.slew is not None:
+            slew = _number(model.slew)
+            drive = f"limit({drive},-{slew},{slew})"
+        return drive
+
     if limited:
         if model.bandwidth is not None or model.slew is not None:
-            omega = _number(math.tau * (model.bandwidth or 1e15))
-            rate = f"{omega}*({signal}+({offset})-{_number(model.inverse_gain)}*V(out,return))"
-            if model.slew is not None:
-                slew = _number(model.slew)
-                rate = f"limit({rate},-{slew},{slew})"
             # The derivative acts on the actual output, so saturation does
             # not leave an unbounded hidden pole state behind the clamp.
-            projection = f"V(out,return)+({rate})-ddt(V(out,return))"
+            projection = f"V(out,return)+({rate('out')})-ddt(V(out,return))"
         elif model.gain is not None:
             projection = f"{_number(model.gain)}*({signal}+({offset}))"
         else:
@@ -176,13 +179,8 @@ def behavioral_opamp_subcircuit(name, model, powered):
             projection = f"V(out,return)+{signal}+({offset})"
         lines.append(f"Boutput out return V={clipped(projection)}")
     elif model.bandwidth is not None or model.slew is not None:
-        omega = _number(math.tau * (model.bandwidth or 1e15))
-        drive = f"{omega}*({signal}+({offset})-{_number(model.inverse_gain)}*V(state,return))"
-        if model.slew is not None:
-            slew = _number(model.slew)
-            drive = f"limit({drive},-{slew},{slew})"
         lines.extend(("Cstate state return 1p",
-                      f"Bdrive return state I=1e-12*({drive})",
+                      f"Bdrive return state I=1e-12*({rate('state')})",
                       "Eoutput out return state return 1"))
     elif model.gain is not None:
         lines.append(f"Boutput out return V={_number(model.gain)}*({signal}+({offset}))")

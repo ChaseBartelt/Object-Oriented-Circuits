@@ -18,11 +18,6 @@ PRODUCT = "object-oriented-circuits"
 PACKAGE_NAME = "electric-circuits-calculator"
 
 
-def install_root():
-    override = os.environ.get("OOC_INSTALL_ROOT")
-    return Path(override) if override else Path(os.environ["LOCALAPPDATA"]) / "Programs" / "OOC"
-
-
 # Resolve symlinks before checking containment so a valid-looking relative name cannot
 # redirect an installation entry outside the selected runtime directory.
 def contained(root, relative):
@@ -36,12 +31,13 @@ def contained(root, relative):
 
 
 def validate_install(root, record):
-    if record.get("schema") != 1 or record.get("product") != PRODUCT:
+    if not isinstance(record, dict) or record.get("schema") != 1 or record.get("product") != PRODUCT:
         raise ValueError("This directory is not an OOC installation.")
     if not isinstance(record.get("version"), str) or not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", record["version"]):
         raise ValueError("Invalid installed application version.")
     for field in ("python", "library", "extension", "runtime_bundle"):
-        if not contained(root, record[field]).exists():
+        # A descriptor without the entry, or with one that is not a path, needs the same repair.
+        if not isinstance(record.get(field), str) or not contained(root, record[field]).exists():
             raise ValueError(f"Installed {field} is missing. Run OOC Setup to repair it.")
     return record
 

@@ -23,18 +23,23 @@ def main(argv=None):
         from circuitlab.viewer.window import ViewerWindow
 
         window = ViewerWindow()
-        bridge = EditorBridge(window)
-        bridge.requested.connect(window.open_from_editor, Qt.ConnectionType.QueuedConnection)
-        bridge.refreshed.connect(window.refresh_from_editor, Qt.ConnectionType.QueuedConnection)
-        bridge.edited.connect(window.source_tools.result, Qt.ConnectionType.QueuedConnection)
-        window.source_tools.sender = lambda request: print(json.dumps(request), flush=True)
+        # An IDE talks over pipes. The installed shortcut (pythonw) has no standard streams and
+        # a terminal has a console: with nobody to acknowledge a source edit, leave the viewer
+        # to write it to the file itself.
+        attached = sys.stdin is not None and sys.stdout is not None and not sys.stdin.isatty()
+        if attached:
+            bridge = EditorBridge(window)
+            bridge.requested.connect(window.open_from_editor, Qt.ConnectionType.QueuedConnection)
+            bridge.refreshed.connect(window.refresh_from_editor, Qt.ConnectionType.QueuedConnection)
+            bridge.edited.connect(window.source_tools.result, Qt.ConnectionType.QueuedConnection)
+            window.source_tools.sender = lambda request: print(json.dumps(request), flush=True)
     else:
         from circuitlab.viewer.legacy import MainWindow
         window = MainWindow()
     if args.file:
         window.open_path(args.file)
     window.show()
-    if args.editor:
+    if args.editor and attached:
         bridge.start(sys.stdin)
     return app.exec()
 

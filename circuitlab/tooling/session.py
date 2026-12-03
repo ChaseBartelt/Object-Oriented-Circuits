@@ -70,6 +70,9 @@ class CircuitSession:
         """Invalidate old results immediately when source is replaced."""
         self.source = source
         self.revision += 1
+        self._clear_results()
+
+    def _clear_results(self):
         self.solution = None
         self.drawing = None
         self.issues = []
@@ -169,12 +172,7 @@ class CircuitSession:
         Analysis and drawing intentionally remain distinct: legacy reduced-group
         calculations do not contain the same graph used for schematic geometry.
         """
-        self.solution = None
-        self.drawing = None
-        self.issues = []
-        self.preview_only = False
-        self.interface_preview = False
-        self.digital_design = None
+        self._clear_results()
         if not mask_comments(self.source).strip():
             return
         try:

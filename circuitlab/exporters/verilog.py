@@ -76,6 +76,9 @@ def _unsigned_decimal(raw, line, description):
 
 
 def _state(statement, pins, states, line):
+    if statement in {"break", "continue"}:
+        # Switch and loop lowering consume every valid use; a leftover is not a register.
+        raise CircuitError(f'"{statement}" is a control word, not state. Use break only to end a switch case.', line)
     match = STATE.fullmatch(statement)
     if not match:
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\s*\([^()]*\)", statement):
@@ -175,8 +178,9 @@ def _signal_list(raw, line):
 def _combinational(rows, targets, signals):
     """Build one complete expression per driven output/net; never infer storage."""
     index = 0
+    # Only a vector splits into bits; an indexed scalar is rejected at its own row.
     split = {match[1] for text, _ in rows
-             if (match := re.match(r"(\w+)\s*\[", text)) and match[1] in signals}
+             if (match := re.match(r"(\w+)\s*\[", text)) and signals.get(match[1]) is not None}
 
     def assignments(target, expression, line):
         if "[" in target:

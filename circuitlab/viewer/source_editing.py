@@ -357,7 +357,7 @@ class SourceTools:
         if digital is not None and digital.port_view.hasFocus():
             digital.port_view.undo_placement()
             return
-        if self.pending or self.view.drag is not None or not self.history:
+        if self.view.drag is not None or not self.history:
             return
         entry = self.history[-1]
         if isinstance(entry, PlacementUndo):

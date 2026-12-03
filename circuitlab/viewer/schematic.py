@@ -828,7 +828,7 @@ class SchematicView(QGraphicsView):
             terminal.setData(3, pos)
             terminal.setZValue(1)
             terminal.setToolTip(net)
-        if self.level is None and self.detail_root is None and circuit.perfboard and self.underside_visible:
+        if overlay_enabled:
             self._paint_underside(circuit, layout, component_items=overlay_items)
         if circuit.perfboard is not None:
             paint_placement_locks(scene, layout, scale=SCALE, offset=self.offset,
@@ -947,7 +947,13 @@ class SchematicView(QGraphicsView):
         if key not in self.level_offsets or not names:
             return
         layout = self.manual_layouts.get(key, self.level_layouts[key])
-        if preview is not None and preview.key == key:
+        if preview is None:
+            # Undo, reset and optimization replace the layout. A ground or connector they
+            # moved is no longer the selected marker and must not be carried into a drag.
+            self.selected_symbols &= ({part.name for part, *_ in layout.symbols}
+                                      | {identity for identity, _, _ in selection_ends(layout)})
+            names = self.selected_symbols
+        elif preview.key == key:
             layout = preview.preview or layout
             if moving:
                 names = self.drag_selection(preview, layout, include_stage=True)
@@ -1013,7 +1019,7 @@ class SchematicView(QGraphicsView):
         candidates = defaultdict(set)
         for key, offset in self.level_offsets.items():
             drawing = self.manual_layouts.get(key, self.level_layouts[key])
-            for identity, net, pos in selection_ends(drawing):
+            for identity, _, pos in selection_ends(drawing):
                 if bounds.contains(self.mapFromScene(point(pos) + offset)):
                     candidates[key].add(identity)
             for part, a, b, _ in drawing.symbols:
@@ -1941,9 +1947,7 @@ class SchematicView(QGraphicsView):
             kind, name = item.data(0), item.data(1)
             if kind in {"back-wire", "under-wire"}:
                 return "wire", name
-            if kind == "back-pin":
-                return "node", name
-            if kind in {"ground", "connector", "boundary"}:
+            if kind in {"back-pin", "ground", "connector", "boundary"}:
                 return "node", name
             if kind in {"wire", "node", "pin"} or (
                 kind in {"component", "hood"} and not nets_only

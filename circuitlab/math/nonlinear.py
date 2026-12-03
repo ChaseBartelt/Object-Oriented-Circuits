@@ -462,10 +462,11 @@ class TimeDomain:
             for row, impedance in self.inductors.items():
                 bdf2[row, row] = -1.5 * impedance
             self.bdf2_matrix = bdf2
-        # Include generated model equations as well as source-level math.
-        self.behavior_state = BehaviorState(step=step, equations=(
-            part.behavior for part in self.parts if part.kind == "B" and part.behavior is not None
-        ))
+        self.behavior_state = BehaviorState(step=step, equations=self._behaviors())
+
+    def _behaviors(self):
+        """Equations a BehaviorState tracks: generated model equations as well as source-level math."""
+        return (part.behavior for part in self.parts if part.kind == "B" and part.behavior is not None)
 
     # Compare named terminal identities rather than declaration order, allowing value-only
     # source edits to preserve physical simulation history.
@@ -578,9 +579,7 @@ class TimeDomain:
                              for i, *_ in self.opamps}
         for i, *_ in updated.opamps:
             updated.previous_capacitor_voltage[i] = amplifier_voltage.get(updated.parts[i].name, 0.0)
-        updated.behavior_state = self.behavior_state.clone(step=updated.step, equations=(
-            part.behavior for part in updated.parts if part.kind == "B" and part.behavior is not None
-        ))
+        updated.behavior_state = self.behavior_state.clone(step=updated.step, equations=updated._behaviors())
         # BDF2 history is valid only at the same spacing and method; otherwise the
         # next step restarts with backward Euler from the carried v_n / i_n.
         if self.history_ready and updated.step == self.step and updated.method == self.method:
@@ -698,7 +697,7 @@ class TimeDomain:
         # With infinite gain/bandwidth, projection expresses the ideal limit
         # without choosing a finite default DC gain.
         # _opamp_rows_linear() repeats this block's decision for the linear fast path: keep the two in step.
-        for i, row, signal, output, inverse, memory, model in self.opamps:
+        for i, row, signal, output, inverse, _, model in self.opamps:
             limited = i in self.output_limits
             rate_limited = self.step is not None and model.slew is not None
             if not limited and not rate_limited:
@@ -799,7 +798,7 @@ class TimeDomain:
             # the empty reduction's initial=1 leaves a full Newton step available.
             available = np.maximum(8, 26 - values)
             scale = 1 / np.max(np.maximum(change / available, 1), initial=1)
-            for i, row, branch, model in self.diodes:
+            for _, row, branch, model in self.diodes:
                 voltage = branch @ state - model.resistance * state[row]
                 change = branch @ delta - model.resistance * delta[row]
                 thermal = DIODE_THERMAL_VOLTAGE * model.ideality
@@ -1089,9 +1088,7 @@ class TimeDomain:
         half.state = self.state
         half.previous_capacitor_voltage = self.previous_capacitor_voltage
         half.previous_diode_charge = self.previous_diode_charge.copy()
-        half.behavior_state = self.behavior_state.clone(step=half.step, equations=(
-            part.behavior for part in half.parts if part.kind == "B" and part.behavior is not None
-        ))
+        half.behavior_state = self.behavior_state.clone(step=half.step, equations=half._behaviors())
         # Both half intervals must succeed, with recursive refinement if needed.
         # The second begins from the first's committed state. Commit their endpoint
         # back to the parent only after the whole requested interval completes.
@@ -1104,9 +1101,7 @@ class TimeDomain:
         self.state = half.state
         self.previous_capacitor_voltage = half.previous_capacitor_voltage
         self.previous_diode_charge = half.previous_diode_charge.copy()
-        self.behavior_state = half.behavior_state.clone(step=self.step, equations=(
-            part.behavior for part in self.parts if part.kind == "B" and part.behavior is not None
-        ))
+        self.behavior_state = half.behavior_state.clone(step=self.step, equations=self._behaviors())
         self.older_capacitor_voltage = older_capacitor
         self.older_inductor_current = older_inductor
         self.history_ready = True

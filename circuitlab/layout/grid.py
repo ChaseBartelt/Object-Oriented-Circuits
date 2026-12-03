@@ -9,7 +9,7 @@ from dataclasses import replace
 
 from circuitlab.layout.checks import clear_package_wires, mark_crossings, preserves_nets, segments_intersect
 from circuitlab.layout.editing import move_ground
-from circuitlab.layout.wire_edit import clean_point, replace_route, route_anchors, wire_graph
+from circuitlab.layout.wire_edit import clean_point, graph_edges, replace_route, route_anchors, wire_graph
 
 
 # Build and validate a complete aligned candidate before changing the displayed layout.
@@ -108,10 +108,9 @@ def _aligned(original, step, bias, *, prune_cycles=False):
     for net, edges in original.wires.items():
         graph = wire_graph(edges, route_anchors(original, net))
         snapped = {pos: snap(pos) for pos in graph}
-        for a, neighbors in graph.items():
-            for b in neighbors:
-                if a < b and snapped[a] != snapped[b]:
-                    routes[net].append((snapped[a], snapped[b]))
+        for a, b in graph_edges(graph):
+            if snapped[a] != snapped[b]:
+                routes[net].append((snapped[a], snapped[b]))
 
     # Updated pin spacing may differ slightly from independently rounded wire
     # ends. Join them on grid rows/columns and let compact_wire remove old stubs.

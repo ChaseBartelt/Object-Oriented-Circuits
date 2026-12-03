@@ -180,14 +180,6 @@ def _protected_spans(text, state=0):
     return finish()
 
 
-def _line_tokens(text, continued, quoted=False):
-    """Compatibility helper for completion checks on the current source line."""
-    spans, state, line_comment, _ = _protected_spans(
-        text, BLOCK_COMMENT if continued else QUOTED_STRING if quoted else 0,
-    )
-    return spans, bool(state & BLOCK_COMMENT), line_comment
-
-
 def _port_declaration_tokens(code, state):
     """Find declaration roles, retaining an open group's nested-brace depth."""
     direction, depth, parens = (state >> 2) & 3, (state >> 4) & 255, (state >> 12) & 255
@@ -285,6 +277,7 @@ class CircuitHighlighter(QSyntaxHighlighter):
         super().__init__(document)
         self._header_revision = None
         self._header_colors = []
+        self._context_ids = {}
         # A declaration edit can change a header several lines earlier.
         self._refresh = QTimer(self)
         self._refresh.setSingleShot(True)
@@ -388,8 +381,6 @@ class CircuitHighlighter(QSyntaxHighlighter):
         ports, state = _port_declaration_tokens(code, previous)
         context = state | lexical
         self.setCurrentBlockUserData(_HighlightContext(context, operator_context))
-        if not hasattr(self, "_context_ids"):
-            self._context_ids = {}
         key = context, operator_context
         self.setCurrentBlockState(self._context_ids.setdefault(key, len(self._context_ids)))
         for start, end, role, kind in ports:

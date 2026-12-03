@@ -4,8 +4,6 @@ import math
 import operator
 from dataclasses import replace
 
-import numpy as np
-
 from circuitlab.model.graph import CircuitError, Component
 
 

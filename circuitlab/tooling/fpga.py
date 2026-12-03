@@ -130,10 +130,6 @@ class FpgaProject:
     directory: Path
     source_sha256: str
 
-    @property
-    def path(self):
-        return self.directory
-
     def matches_source(self, source):
         return self.source_sha256 == source_digest(source)
 
@@ -369,7 +365,7 @@ def verify_build(project):
             raise FpgaError("Verified programming files changed; create a new build before programming.")
         verified.write_text(json.dumps(fingerprints, indent=2), encoding="utf-8")
         return artifacts[0]
-    except (OSError, KeyError, TypeError, json.JSONDecodeError, InvalidOperation) as error:
+    except (OSError, KeyError, TypeError, UnicodeDecodeError, json.JSONDecodeError, InvalidOperation) as error:
         raise FpgaError("Cannot verify the Quartus build; rebuild before programming.") from error
 
 

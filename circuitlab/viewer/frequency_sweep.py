@@ -375,9 +375,21 @@ class FrequencySweepDialog(QDialog):
 
     def finish(self):
         """Solve every remaining point now (tests, and exports that need the whole curve)."""
-        while self.timer.isActive():
+        while self.sweep is not None and len(self.values) < len(self.frequencies):
             self._solve_some()
         return self.response()
+
+    # Nothing reads the plot of a closed window, and reopening it starts a fresh sweep
+    # (set_circuit), so the rest of an unfinished sweep is not solved behind the user's back.
+    # Minimizing hides spontaneously and keeps the sweep going.
+    def hideEvent(self, event):
+        if not event.spontaneous():
+            self.timer.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        self.timer.stop()
+        super().closeEvent(event)
 
     def response(self):
         if self.sweep is None or not self.values:

@@ -681,7 +681,7 @@ def _channel_layout(
             add_wire(drawing, net, a, (x, a[1]), (x, b[1]), b)
             continue
         if net in grounds:
-            lower = {pins[i][0] for i in indices if pins[i][2] and pins[i][3] < 0}
+            lower = {pins[i][0] for i in indices if pins[i][2] and pins[i][3] == -0.35}
             for i in indices:
                 part, _, left, offset = pins[i]
                 a = terminals[i]
@@ -701,7 +701,7 @@ def _channel_layout(
                     ground_at(drawing, b, net)
                     continue
                 # Only the paired amplifier inputs are exactly 0.7 apart.
-                # Package pins need their own ground connections.
+                # Package and supply pins need their own ground connections.
                 if parts[part].kind == "H":
                     tip = vertical_tips.get(i)
                     turns = (2 if offset > 0 else 0) if tip else (1 if left else 3)
@@ -709,7 +709,7 @@ def _channel_layout(
                     continue
                 b = (a[0] + (-0.6 if left else 0.6), a[1])
                 add_wire(drawing, net, a, b)
-                if left and offset > 0 and part in lower and parts[part].kind in {"O", "A"}:
+                if left and offset == 0.35 and part in lower and parts[part].kind in {"O", "A"}:
                     add_wire(drawing, net, (b[0], b[1] - 0.7), b)
                 else:
                     ground_at(drawing, b, net)

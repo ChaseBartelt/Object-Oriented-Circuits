@@ -1,7 +1,7 @@
 """Native editor, schematic preview, and analysis results."""
 # This shell owns an editable source document in addition to schematic and results views.
 # Store per-tab source, encoding, and placement state independently, and preserve dirty edits
-# when switching files or accepting reload requests from an external IDE.
+# when switching files.
 
 import re
 from dataclasses import dataclass, replace
@@ -69,7 +69,7 @@ from circuitlab.viewer.widgets import (
     search_text,
     write_bytes,
 )
-from circuitlab.viewer.exports import export_file, hierarchy_layouts, write_companions
+from circuitlab.viewer.exports import export_file, hierarchy_layouts
 
 MIXED_TEMPLATES = {
     "V": ("Voltage source (DC | AC)", "(0 V | 0 Vpk) between(in, 0);"),
@@ -109,7 +109,6 @@ class MainWindow(QMainWindow):
         self.placement_dirty = False
         self.circuit_text = ""
         self.documents = {}
-        self.external_editor = False
         self.resize(1280, 780)
         self.setStyleSheet(STYLESHEET)
         central = QWidget()
@@ -198,46 +197,6 @@ class MainWindow(QMainWindow):
             "Save the current circuit as an LTspice netlist (.cir)."
         )
         return toolbar
-
-    def use_external_editor(self):
-        """Use this window for visualization while the IDE owns source editing."""
-        self.external_editor = True
-        self.split.widget(0).hide()
-        self.picker.hide()
-        self.preview_button.hide()
-        self.views.show()
-        # Keep compiler diagnostics accessible without showing the source panel.
-        self.centralWidget().layout().insertWidget(2, self.issues)
-        self.issues.show()
-
-    def refresh_from_editor(self, filename):
-        return self.open_from_editor(filename, activate=False)
-
-    # An IDE request may target an existing tab with unsaved state; reload only through the
-    # normal dirty-edit checks rather than replacing that tab blindly.
-    def open_from_editor(self, filename, *, activate=True):
-        """Reload a requested tab without discarding unsaved source or placement."""
-        path = Path(filename).resolve()
-        if activate:
-            if self.isMinimized():
-                self.showNormal()
-            self.show()
-            self.raise_()
-            self.activateWindow()
-        for state in self.documents.values():
-            existing = self.path if state.editor is self.editor else state.path
-            if existing == path:
-                dirty = state.editor.document().isModified() or (
-                    self.placement_dirty if state.editor is self.editor else state.placement_dirty
-                )
-                if not activate and dirty:
-                    self.status.setText("Auto-refresh paused: save your OOC changes, then save in VS Code again.")
-                    return False
-                self.editor_tabs.setCurrentWidget(state.editor)
-                if not self.confirm_edits():
-                    return False
-                return self.open_path(path, reload=True)
-        return self.open_path(path)
 
     def toggle_preview(self):
         hidden = self.views.isHidden()
@@ -496,17 +455,17 @@ class MainWindow(QMainWindow):
     def _create_menus(self):
         files = self.menuBar().addMenu("&File")
         files.addAction("&New", self.new_file, QKeySequence.StandardKey.New)
-        files.addAction("&Openâ€¦", self.pick_file, QKeySequence.StandardKey.Open)
-        files.addAction("Open &Folderâ€¦", self.pick_folder)
+        files.addAction("&Open…", self.pick_file, QKeySequence.StandardKey.Open)
+        files.addAction("Open &Folder…", self.pick_folder)
         files.addAction("Close &Tab", lambda: self.close_tab(self.editor_tabs.currentIndex()),
                         QKeySequence.StandardKey.Close)
         files.addAction("&Save", self.save, QKeySequence.StandardKey.Save)
-        files.addAction("Save &Asâ€¦", self.save_as, QKeySequence.StandardKey.SaveAs)
+        files.addAction("Save &As…", self.save_as, QKeySequence.StandardKey.SaveAs)
         files.addAction("&Reload from disk", self.reload_file)
         files.addSeparator()
         files.addAction("Export to &SPICE...", self.export_netlist)
         files.addAction("Export LTspice &Schematic...", self.export_ltspice)
-        files.addAction("Export &Verilogâ€¦", self.export_verilog)
+        files.addAction("Export &Verilog…", self.export_verilog)
         files.addSeparator()
         files.addAction("&Quit", self.close, QKeySequence.StandardKey.Quit)
         view = self.menuBar().addMenu("&View")
@@ -514,7 +473,7 @@ class MainWindow(QMainWindow):
         view.addAction("Chip Library", self.show_chip_library)
         view.addAction("Chip & Circuit Layouts…", lambda: self.edit_device_layouts())
         view.addAction("Optimize wiring", self.schematic.optimize_wiring)
-        view.addAction("Gate Layoutsâ€¦", lambda: self.edit_gate_layouts())
+        view.addAction("Gate Layouts…", lambda: self.edit_gate_layouts())
         compile_action = (
             self.menuBar()
             .addMenu("&Circuit")
@@ -533,8 +492,6 @@ class MainWindow(QMainWindow):
         return analysis_mode(self.editor.toPlainText())
 
     def read_linked_source(self, path):
-        if self.external_editor:
-            return path.read_text(encoding="utf-8-sig")
         for editor, state in self.documents.items():
             if (self.path if editor is self.editor else state.path) == path:
                 return editor.toPlainText()
@@ -581,8 +538,6 @@ class MainWindow(QMainWindow):
             path=self.path, read_source=self.read_linked_source,
         )
 
-    includes_files = staticmethod(includes_files)
-
     def refresh_picker(self):
         self.picker.clear()
         self.picker.addItem("Add a quantity")
@@ -590,12 +545,12 @@ class MainWindow(QMainWindow):
         info = QUANTITIES["ac" if mode == "mixed" else mode]
         for key, (label, _) in info.items():
             if mode != "mixed" or key in {"f", "T", "w"}:
-                self.picker.addItem(f"{key} Â· {label}", (key, False))
+                self.picker.addItem(f"{key} · {label}", (key, False))
         if mode in {"ac", "mixed"}:
-            self.picker.addItem("Vdc Â· DC offset in a battery", ("Vdc", False))
+            self.picker.addItem("Vdc · DC offset in a battery", ("Vdc", False))
         if mode == "mixed":
             for key, (label, _) in MIXED_TEMPLATES.items():
-                self.picker.addItem(f"{key} Â· {label}", (key, True))
+                self.picker.addItem(f"{key} · {label}", (key, True))
         self.picker_mode = mode
 
     def insert_quantity(self, index):
@@ -646,9 +601,9 @@ class MainWindow(QMainWindow):
             item.setFlags(Qt.ItemFlag.ItemIsEnabled)
             self.issues.addItem(item)
         for issue in issues:
-            location = f"{issue.path.name} Â· " if issue.path and issue.path != self.path else ""
+            location = f"{issue.path.name} · " if issue.path and issue.path != self.path else ""
             label = f"Line {issue.line}" if issue.line is not None else "Circuit"
-            item = QListWidgetItem(f"{location}{label} Â· {issue.severity} Â· {issue.message}")
+            item = QListWidgetItem(f"{location}{label} · {issue.severity} · {issue.message}")
             item.setForeground(
                 QColor("#f87171" if issue.severity == "error" else "#ffd18b")
             )
@@ -725,7 +680,7 @@ class MainWindow(QMainWindow):
             except CircuitError as error:
                 # A failed live edit parks the scope on its last good run (W2 parity).
                 self.scope_sidebar.set_circuit(None, preserve_state=preserve_scope)
-                issues = [self.issue(error)]
+                issues = [issue_for(error)]
                 self.status.setText(issues[0].message)
             else:
                 self.views.setCurrentIndex(0)
@@ -739,7 +694,7 @@ class MainWindow(QMainWindow):
                     self.refresh_picker()
                 issues = diagnostics(source, result)
             except CircuitError as error:
-                issues = [self.issue(error)]
+                issues = [issue_for(error)]
             try:
                 self._draw_source(source, mode, preserve_scope=preserve_scope)
             except CircuitError:
@@ -748,7 +703,7 @@ class MainWindow(QMainWindow):
                 self.status.setText(issues[0].message)
             elif self.solution and self.solution.network:
                 self.status.setText(
-                    f"{MODES[self.solution.circuit.mode]} Â· Click a wire to trace it or add a named pin."
+                    f"{MODES[self.solution.circuit.mode]} · Click a wire to trace it or add a named pin."
                 )
             else:
                 self.status.setText("Results updated.")
@@ -809,7 +764,7 @@ class MainWindow(QMainWindow):
             self.schematic.clear(preserve_placement=True)
             self.scope_sidebar.set_circuit(None)
             self.clear_digital()
-            issue = self.issue(error)
+            issue = issue_for(error)
             self.show_issues([issue])
             self.status.setText(issue.message)
         else:
@@ -950,8 +905,6 @@ class MainWindow(QMainWindow):
                 self.results.search.clear()
             self.status.setText("Pin removed.")
 
-    issue = staticmethod(issue_for)
-
     def show_analysis(self):
         self.analysis_window.show()
         self.analysis_window.raise_()
@@ -967,11 +920,11 @@ class MainWindow(QMainWindow):
             self.results.search.setText(self.pins[name])
             self.views.setCurrentWidget(self.results)
             kind = "node"
-        self.status.setText(probe_text(self.solution, kind, name, separator=' Â· '))
+        self.status.setText(probe_text(self.solution, kind, name))
 
     def update_title(self):
         name = self.path.name if self.path else "Untitled.ckt"
-        self.setWindowTitle(f"{name}[*] â€” Electric Circuits")
+        self.setWindowTitle(f"{name}[*] — Electric Circuits")
 
     def update_modified(self):
         self.update_tab_title(self.editor)
@@ -1066,7 +1019,8 @@ class MainWindow(QMainWindow):
         return self.write_path(path if path.suffix else path.with_suffix(".ckt"))
 
     def export_netlist(self):
-        return self._export_file(
+        return export_file(
+            self,
             lambda: export_spice(
                 self.editor.toPlainText(), self.mode.currentData(),
                 path=self.path, read_source=self.read_linked_source,
@@ -1077,7 +1031,8 @@ class MainWindow(QMainWindow):
         )
 
     def export_verilog(self):
-        return self._export_file(
+        return export_file(
+            self,
             lambda: export_verilog(self.editor.toPlainText(), path=self.path, read_source=self.read_linked_source),
             "Export Verilog",
             ".v",
@@ -1094,7 +1049,7 @@ class MainWindow(QMainWindow):
             source = self.editor.toPlainText()
             if has_chip(source):
                 raise CircuitError("Use File > Export Verilog for this chip.")
-            if self.schematic.layout is None or self.includes_files(source):
+            if self.schematic.layout is None or includes_files(source):
                 self._draw_source(source, self.mode.currentData())
                 self.views.setCurrentIndex(0)
             circuit = self.schematic.circuit
@@ -1108,7 +1063,8 @@ class MainWindow(QMainWindow):
                 text, used_labels = export_schematic(circuit, drawing)
             return text
 
-        exported = self._export_file(
+        exported = export_file(
+            self,
             schematic_text,
             "Export LTspice Schematic",
             ".asc",
@@ -1124,14 +1080,6 @@ class MainWindow(QMainWindow):
             if notes:
                 self.status.setText(" ".join((self.status.text(), *notes)))
         return exported
-
-    def _export_file(self, generate, title, suffix, file_filter, *,
-                     next_step="Open it in LTspice and click Run.", companions=None):
-        return export_file(self, generate, title, suffix, file_filter,
-                           next_step=next_step, companions=companions)
-
-    def write_export_companions(self, path, files, title):
-        return write_companions(self, path, files, title)
 
     # Save executable source together with the intended presentation metadata while retaining
     # the document's encoding and protecting outside edits.

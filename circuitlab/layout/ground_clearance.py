@@ -6,7 +6,9 @@ from math import dist
 from circuitlab.layout.checks import clear_of_bodies, mark_crossings, preserves_nets, segments_intersect
 from circuitlab.layout.editing import ground_attachment, move_ground
 from circuitlab.layout.geometry import rotate_point, routed_pins, wire_axis
-from circuitlab.layout.wire_edit import clean_point, replace_route, route_anchors, route_trial, terminal_run, wire_graph
+from circuitlab.layout.wire_edit import (
+    clean_point, graph_edges, replace_route, route_anchors, route_trial, terminal_run, wire_graph,
+)
 
 
 def ground_strokes(point, turns=0):
@@ -104,8 +106,7 @@ def _direct_ground_run(circuit, drawing, net, run):
     """Trim only this leaf of its net, retaining every other wire edge."""
     removed = {frozenset(edge) for edge in zip(run, run[1:])}
     graph = wire_graph(drawing.wires[net], route_anchors(drawing, net))
-    edges = [(a, b) for a, neighbors in graph.items() for b in neighbors
-             if a < b and frozenset((a, b)) not in removed]
+    edges = [edge for edge in graph_edges(graph) if frozenset(edge) not in removed]
     trial = route_trial(drawing)
     replace_route(trial, net, [*edges, (run[0], run[-1])])
     mark_crossings(trial)

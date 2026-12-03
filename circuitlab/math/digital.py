@@ -19,7 +19,7 @@ from types import CodeType, FunctionType
 from circuitlab.exporters.clocked import PRECEDENCE, frequency
 from circuitlab.exporters.verilog import compile_chips
 from circuitlab.language.pin_banks import expand_pin_banks
-from circuitlab.math.digital_fast import BOOLEAN
+from circuitlab.math.digital_fast import BOOLEAN, FastPlan, PlanLimit
 from circuitlab.model.graph import CircuitError
 
 
@@ -340,7 +340,7 @@ _COMPARE_AST = {"==": ast.Eq, "!=": ast.NotEq, "<": ast.Lt, "<=": ast.LtE,
                 ">": ast.Gt, ">=": ast.GtE}
 
 
-def _expression(node, names, widths, slots, depth=0, *, keep_ast=False):
+def _expression(node, names, widths, slots, *, keep_ast=False):
     """Bind an unsigned HDL expression to one slot-reading bytecode function."""
     temporary = 0
 
@@ -432,7 +432,7 @@ def _expression(node, names, widths, slots, depth=0, *, keep_ast=False):
         # of the later destination assignment's mask.
         return masked(value, width), width, reads | right_reads
 
-    value, width, reads = bind(node, depth)
+    value, width, reads = bind(node, 0)
     function = _bytecode_function([ast.Return(value=value)], ("values",))
     if keep_ast:
         function._digital_ast = value
@@ -716,7 +716,6 @@ class DigitalSimulation:
         self._execute_edges = _edge_executor(edges)
         # Acceleration is optional. Failure to build a bounded fast plan leaves
         # ordinary exact stepping intact; it does not invalidate the design.
-        from circuitlab.math.digital_fast import FastPlan, PlanLimit
         try:
             self._fast_plan = FastPlan(blocks, drivers, widths, self._slots, self.clocks, visible)
         except PlanLimit:

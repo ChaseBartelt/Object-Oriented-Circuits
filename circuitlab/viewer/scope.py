@@ -18,7 +18,7 @@ from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout,
-    QLabel, QMenu, QSizePolicy, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
+    QLabel, QMenu, QMessageBox, QSizePolicy, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from circuitlab.model.graph import CircuitError
@@ -331,15 +331,6 @@ class Waveform(QWidget):
     def _on_voltage_axis(self, position):
         area = self.plot_area()
         return 0 <= position.x() < area.left() and area.top() - 8 <= position.y() <= area.bottom() + 8
-
-    def _window(self):
-        frame = self.frame
-        if frame is not None and frame.sweep is not None:
-            return frame.sweep.t0, frame.sweep.t1
-        times, _ = self.samples.arrays()
-        if frame is None and len(times):
-            return float(times[0]), float(times[-1])
-        return None
 
     # Composition (shared by paintEvent and the test hooks) -----------------------
     def _compose(self):
@@ -992,10 +983,10 @@ class Oscilloscope(QWidget):
         super().__init__()
         self.compact = compact
         self.integrator = _integrator_choice(integrator)
-        self.panel_visible = True
         self.circuit = None
         self.simulation = None
         self.frequency = None
+        self._frequency_error = False    # set_circuit reported the circuit's AC frequency as unusable
         self.stimulus = Stimulus()
         self._signature = None
         self.closed = False
@@ -1366,14 +1357,10 @@ class Oscilloscope(QWidget):
         return self.buffer.nodes
 
     # Visibility -------------------------------------------------------------------
-    def set_panel_visible(self, visible):
-        self.panel_visible = visible
-        self.update_visibility()
-
     def update_visibility(self):
         circuit = self.circuit
         supported = circuit is not None and circuit.mode in {"dc", "ac", "mixed"} and bool(circuit.components or circuit.behavior)
-        self.setVisible((supported or self.parked) and self.panel_visible)
+        self.setVisible(supported or self.parked)
         return supported
 
     def _foreground(self):
@@ -1514,8 +1501,13 @@ class Oscilloscope(QWidget):
         if supported:
             try:
                 self.frequency = source_frequency(circuit)
+                if self._frequency_error:
+                    # An edit that keeps the scope's state supplied the missing frequency.
+                    self._frequency_error = False
+                    self._set_message("")
             except CircuitError as error:
                 self.frequency = None
+                self._frequency_error = True
                 self._set_message(str(error))
             self._apply_signature(preserve_state)
         self._apply_channels(force=True)
@@ -1588,12 +1580,8 @@ class Oscilloscope(QWidget):
             self._default_trigger()
         self._signature = signature
         if self.step_auto:
-            if preserve_state:
-                step, self.notes = auto_step(self.stimulus, self.timebase)
-                if step != self._step_seconds:
-                    self._set_step_seconds(step)
-            else:
-                step, self.notes = auto_step(self.stimulus, self.timebase)
+            step, self.notes = auto_step(self.stimulus, self.timebase)
+            if not preserve_state or step != self._step_seconds:
                 self._set_step_seconds(step)
         else:
             self.notes = []
@@ -1974,7 +1962,10 @@ class Oscilloscope(QWidget):
     def _export_dialog(self):
         path, _ = QFileDialog.getSaveFileName(self, "Export oscilloscope data", "scope.csv", "CSV (*.csv)")
         if path:
-            self.export_csv(path)
+            try:
+                self.export_csv(path)
+            except OSError as error:    # read-only folder, or the file is open in a spreadsheet
+                QMessageBox.warning(self, "Export oscilloscope data", str(error))
 
     def copy_image(self):
         clipboard = QApplication.clipboard()
@@ -1983,8 +1974,8 @@ class Oscilloscope(QWidget):
 
     def _save_image_dialog(self):
         path, _ = QFileDialog.getSaveFileName(self, "Save oscilloscope image", "scope.png", "PNG (*.png)")
-        if path:
-            self.waveform.grab().save(path)
+        if path and not self.waveform.grab().save(path):
+            QMessageBox.warning(self, "Save oscilloscope image", f"Could not write {path}.")
 
     # Run control ------------------------------------------------------------------
     def _run_state(self):

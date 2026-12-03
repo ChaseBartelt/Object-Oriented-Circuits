@@ -243,6 +243,10 @@ def _definitions(source, *, require_main=True):
             if declared != set(pins):
                 raise CircuitError(f'Chip "{name}" must declare every header pin as input or output, with no extra ports.', line)
             chips[name] = _Chip(name, pins, body, line, signals, kinds)
+    if require_main and main is None:
+        # The opening scan saw a main, but every one sits inside a chip body.
+        line = next(line for text, line, _ in rows if DIGITAL_MAIN.fullmatch(text))
+        raise CircuitError("Put the main block at the top level, outside every chip definition.", line)
     return chips, main
 
 

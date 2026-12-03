@@ -126,8 +126,8 @@ def fold_comparators(network, original):
                     if name in visible and name not in members}
     terminal_current = {name: value for name, value in network.terminal_current.items()
                         if name in visible and name not in members}
-    modeled = {name: value for name, value in getattr(network, "modeled_components", {}).items() if name in visible}
-    modeled_terminals = {name: value for name, value in getattr(network, "modeled_terminals", {}).items() if name in visible}
+    modeled = {name: value for name, value in network.modeled_components.items() if name in visible}
+    modeled_terminals = {name: value for name, value in network.modeled_terminals.items() if name in visible}
     voltages, currents, powers = [], [], []
     for part in original.components:
         instance = outputs.get(part.name)
@@ -167,18 +167,18 @@ def fold_comparators(network, original):
             currents.append(network.branch_current[index])
             powers.append(network.branch_power[index])
     nodes = original.simulation_nodes
-    if any(node not in node_indices for node in nodes):
-        missing = next(node for node in nodes if node not in node_indices)
+    missing = next((node for node in nodes if node not in node_indices), None)
+    if missing is not None:
         raise CircuitError(f'No numerical comparator value is available for node "{missing}".', code="ComparatorModel")
-    unavailable = frozenset(getattr(network, "unavailable_components", ())) | (members - outputs.keys())
-    unavailable_nodes = frozenset(getattr(network, "unavailable_nodes", ())) | set().union(
+    unavailable = frozenset(network.unavailable_components) | (members - outputs.keys())
+    unavailable_nodes = frozenset(network.unavailable_nodes) | set().union(
         *(instance.internal_nodes for instance in original.comparators))
     return replace(network, nodes=nodes, names=names,
                    voltage=network.voltage[[node_indices[node] for node in nodes]],
                    branch_voltage=np.asarray(voltages), branch_current=np.asarray(currents),
                    branch_power=np.asarray(powers), references={n: ref for n, ref in network.references.items() if n in nodes},
                    base_current=base_current, terminal_current=terminal_current,
-                   unavailable_components=frozenset(unavailable), unavailable_nodes=frozenset(unavailable_nodes),
+                   unavailable_components=unavailable, unavailable_nodes=unavailable_nodes,
                    modeled_components=modeled, modeled_terminals=modeled_terminals)
 
 

@@ -5,6 +5,7 @@
 
 import argparse
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -45,15 +46,15 @@ def read_url(url, limit):
 # Treat remote metadata as untrusted input: validate product identity, version, URL, and
 # integrity fields before any candidate is considered installable.
 def validate_release(record, tag):
-    if record.get("schema") != 1 or record.get("product") != PRODUCT:
+    if not isinstance(record, dict) or record.get("schema") != 1 or record.get("product") != PRODUCT:
         raise ValueError("Invalid OOC release manifest.")
     release = record.get("version")
     version(release)
     if tag != f"ooc-v{release}":
         raise ValueError("Release tag and application version differ.")
-    asset = record.get("windows_x64", {})
+    asset = record.get("windows_x64")
     name = f"OOC-Setup-{release}-windows-x64.exe"
-    if asset.get("url") != BASE + tag + "/" + name:
+    if not isinstance(asset, dict) or asset.get("url") != BASE + tag + "/" + name:
         raise ValueError("Unexpected OOC installer URL.")
     if not isinstance(asset.get("sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", asset["sha256"]):
         raise ValueError("Invalid installer checksum.")
@@ -71,14 +72,19 @@ def check(root, fetch=read_url):
         if error.code == 404:
             return {"available": False, "current": current["version"], "message": "No published OOC release yet."}
         raise
+    # The feed is untrusted too: a reply of another JSON shape is invalid, not a crash.
+    if not isinstance(release, dict):
+        raise ValueError("Invalid OOC release feed.")
     if release.get("draft") or release.get("prerelease"):
         return {"available": False, "current": current["version"]}
     tag = release.get("tag_name", "")
-    if not re.fullmatch(r"ooc-v\d+\.\d+\.\d+", tag):
+    if not isinstance(tag, str) or not re.fullmatch(r"ooc-v\d+\.\d+\.\d+", tag):
         return {"available": False, "current": current["version"], "message": "No packaged OOC release is published as latest."}
     location = BASE + tag + "/ooc-release.json"
-    if not any(asset.get("name") == "ooc-release.json" and asset.get("browser_download_url") == location
-               for asset in release.get("assets", ())):
+    assets = release.get("assets")
+    if not any(isinstance(asset, dict) and asset.get("name") == "ooc-release.json"
+               and asset.get("browser_download_url") == location
+               for asset in (assets if isinstance(assets, list) else ())):
         raise ValueError("The published release is missing its OOC manifest.")
     record = validate_release(json.loads(fetch(location, 64 * 1024)), tag)
     return {"available": version(record["version"]) > version(current["version"]),
@@ -142,7 +148,8 @@ def main():
         answer = check(args.root) if args.command == "check" else apply(args.root, args.expected_version)
         print(json.dumps(answer))
         return 0
-    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
+    # A connection dropped mid-reply raises HTTPException, which is not an OSError.
+    except (OSError, ValueError, RuntimeError, KeyError, HTTPException, subprocess.SubprocessError) as error:
         print(json.dumps({"error": str(error)}))
         return 1
 

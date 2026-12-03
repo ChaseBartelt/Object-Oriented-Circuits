@@ -80,6 +80,12 @@ def export_hierarchy(circuit, layout, details=None):
         part.name: part for view, _ in levels.values() for part in view.components
         if part.name.startswith(METHOD_PREFIX)
     }
+    # An unused package pin (NC, offset trim) joins no element, so the solver graph has
+    # no node for it. Its drawn contact still needs a flag name on the parent sheet.
+    node_names = SpiceNames("gnd", *spice.nodes.values())
+    unused = dict.fromkeys(net for package in packages.values() for net in package.terminal_nets
+                           if net not in spice.nodes)
+    spice = replace(spice, nodes={**spice.nodes, **{net: node_names.claim(net) for net in unused}})
     blocks, files = {}, {}
     if any(part.kind == "A" for part in circuit.components):
         files[f"{AUDIO_SYMBOL_NAME}.asy"] = audio_symbol()

@@ -275,7 +275,7 @@ def wire_slide_candidates(original, net, edge, distance, *, snap=0, pointer=None
         yield original, None
         return
     anchors = route_anchors(original, net)
-    graph = wire_graph(original.wires[net], anchors | set(edge))
+    graph = wire_graph(original.wires.get(net, ()), anchors | set(edge))
     on_run = collinear_run(graph, edge, axis)
     if not on_run:
         yield original, None

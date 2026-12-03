@@ -5,7 +5,9 @@ from math import floor
 
 from circuitlab.layout.checks import clear_of_bodies, mark_crossings, preserves_nets, segments_intersect
 from circuitlab.layout.geometry import rotate_point, routed_pins, wire_axis
-from circuitlab.layout.wire_edit import clean_point, replace_route, route_anchors, route_trial, terminal_run, wire_graph
+from circuitlab.layout.wire_edit import (
+    clean_point, graph_edges, replace_route, route_anchors, route_trial, terminal_run, wire_graph,
+)
 
 
 # The viewer's fixed glyph bodies stay unchanged. These terminal spans leave
@@ -157,10 +159,7 @@ def _retarget_wires(drawing, symbols, pull_bends, overlaps):
             )
             removed.update(frozenset(edge) for edge in zip(before, before[1:]))
             added.extend((a, b) for a, b in zip(after, after[1:]) if a != b)
-        routes[net] = [
-            (a, b) for a, neighbors in graph.items() for b in neighbors
-            if a < b and frozenset((a, b)) not in removed
-        ] + added
+        routes[net] = [edge for edge in graph_edges(graph) if frozenset(edge) not in removed] + added
 
     grounds = {at: grounds_by_net[drawing.ground_names.get(at, "0")][clean_point(at)]
                for at in drawing.grounds}

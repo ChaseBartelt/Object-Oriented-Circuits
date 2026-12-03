@@ -56,10 +56,6 @@ def opamp_parameter(name, raw):
     return value
 
 
-def opamp_model(fields):
-    return OpAmpModel(**fields)
-
-
 def model_parameter(name, raw):
     if name in {"delay_rise", "delay_fall", "response_time", "output_low_at4ma"}:
         value = real(scalar(raw, "V" if name == "output_low_at4ma" else "s"))

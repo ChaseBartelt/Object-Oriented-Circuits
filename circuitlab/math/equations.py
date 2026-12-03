@@ -83,8 +83,13 @@ class QuantitySolver:
         # keys therefore marks completion, even if it reported conflicts.
         while True:
             count = len(self.values)
-            self.time_constants()
-            rules()
+            try:
+                self.time_constants()
+                rules()
+            # abs() of a complex phasor raises, rather than returning inf, when both
+            # parts are finite but the magnitude exceeds the float range.
+            except OverflowError:
+                raise CircuitError("A quantity magnitude is outside the numeric range.") from None
             if len(self.values) == count:
                 return self.values, self.diagnostics, self.equations
 
