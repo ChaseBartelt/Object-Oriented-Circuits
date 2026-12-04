@@ -1,0 +1,51 @@
+include("SineWave.ckt");
+
+// All blocks use the same phase and sample widths:
+// phase[32]: one complete cycle across 0..4294967295.
+// sample[16]: unsigned 0..65535. Sine, triangle, saw and square center at 32768.
+// Stair and rectified sine are unipolar shapes and contain a DC component.
+
+chip TriangleWave(phase, sample) {
+    phase[32] = input;
+    sample[16] = output;
+    quarter[2] = phase[31:30];
+    ramp[15] = phase[29:15];
+    if (quarter == 0) { sample = 32768 + ramp; }
+    else if (quarter == 1) { sample = 65535 - ramp; }
+    else if (quarter == 2) { sample = 32768 - ramp; }
+    else { sample = ramp; }
+}
+
+chip SawWave(phase, sample) {
+    phase[32] = input;
+    sample[16] = output;
+    sample = phase[31:16] ^ 32768;
+}
+
+chip SquareWave(phase, sample) {
+    phase[32] = input;
+    sample[16] = output;
+    sample = phase[31] ? 0 : 65535;
+}
+
+// Four equally spaced levels, each held for one quarter of the phase cycle.
+chip StairWave(phase, sample) {
+    phase[32] = input;
+    sample[16] = output;
+    quarter[2] = phase[31:30];
+    if (quarter == 0) { sample = 0; }
+    else if (quarter == 1) { sample = 21845; }
+    else if (quarter == 2) { sample = 43690; }
+    else { sample = 65535; }
+}
+
+// Full-wave rectified sine: 2 * abs(SineWave - 32768).
+// Two positive lobes per phase cycle; this midpoint table yields 804..65530.
+chip RectifiedSineWave(phase, sample) {
+    phase[32] = input;
+    sample[16] = output;
+    sine[16], magnitude[16] = wire;
+    SineWave(phase, sine);
+    magnitude = sine >= 32768 ? sine - 32768 : 32768 - sine;
+    sample = magnitude << 1;
+}

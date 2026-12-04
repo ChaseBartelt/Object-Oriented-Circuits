@@ -10,12 +10,13 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from circuitlab.model.graph import CircuitError
-from circuitlab.viewer.digital import RUN_WORK_SECONDS, DigitalSimulator, DigitalWaveform
+from circuitlab.viewer.digital import HISTORY_POINTS, RUN_WORK_SECONDS, DigitalSimulator, DigitalWaveform
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -196,6 +197,54 @@ class DigitalViewerTest(unittest.TestCase):
         self.assertEqual([point[0] for point in wave.history], [0, 999, 1000, 2000])
         self.assertEqual([point[1]['out'] for point in wave.history], [0, 0, 1, 1])
         wave.close()
+
+    def test_waveform_zoom_follows_live_data_pans_and_fits(self):
+        wave = DigitalWaveform()
+        wave.configure(('bus', 'bit'), {'bus': 8, 'bit': 1})
+        wave.resize(1000, 300)
+        for cycle in range(1001):
+            wave.sample(cycle, {'bus': cycle % 256, 'bit': cycle // 100 % 2})
+        self.assertEqual(wave.window(), (0, 1000))
+        self.assertGreater(wave.tops[1] - wave.tops[0], wave.tops[2] - wave.tops[1])
+
+        def wheel(x, delta):
+            position = QPointF(x, 40)
+            QApplication.sendEvent(wave, QWheelEvent(
+                position, wave.mapToGlobal(position), QPoint(), QPoint(0, delta), Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+
+        wheel(wave.width() - 16, 120)  # Zoom in at the right edge: keep following new samples.
+        start, end = wave.window()
+        self.assertTrue(wave.zoomed)
+        self.assertEqual(end, 1000)
+        self.assertAlmostEqual(end - start, 800)
+        wave.sample(1001, {'bus': 1, 'bit': 0})
+        self.assertEqual(wave.window()[1], 1001)
+        wheel(20, 120)  # Over the names column the scroll area handles the wheel.
+        self.assertAlmostEqual(wave.window()[1] - wave.window()[0], 800)
+
+        left, right = wave._plot_x()
+        QTest.mousePress(wave, Qt.MouseButton.LeftButton, pos=QPoint(left + 200, 40))
+        QTest.mouseMove(wave, QPoint(left + 400, 40))
+        QTest.mouseRelease(wave, Qt.MouseButton.LeftButton, pos=QPoint(left + 400, 40))
+        self.assertLess(wave.window()[1], 1001)  # Dragging right shows earlier cycles.
+        self.assertFalse(wave.grab().isNull())
+        QTest.mouseDClick(wave, Qt.MouseButton.LeftButton, pos=QPoint(left + 10, 40))
+        self.assertFalse(wave.zoomed)
+        self.assertEqual(wave.window(), (0, 1001))
+        wave.close()
+
+    def test_trace_pixels_keep_a_spike_inside_one_column(self):
+        import numpy as np
+        # Three samples share column 0 and briefly reach row 2; the trace then
+        # holds row 10 to the right edge. Nothing exists left of the first sample.
+        mask = DigitalWaveform._trace_mask(np.array([0, 0, 0, 5]), np.array([10, 2, 10, 10]), None, 8, 12)
+        self.assertEqual(mask.shape, (13, 9))
+        self.assertTrue(mask[2:11, 0].all())         # the spike's full swing is drawn
+        self.assertTrue(mask[10, :8].all())          # the held level runs to the edge
+        self.assertFalse(mask[2, 3])                 # no invented level between samples
+        held = DigitalWaveform._trace_mask(np.array([4]), np.array([3]), 9, 8, 12)
+        self.assertTrue(held[9, :4].all() and held[3:10, 4].all() and held[3, 5:8].all())
 
     def test_many_pins_scroll_and_collapse_without_resetting(self):
         pins = [f"out{i}" for i in range(85)]
@@ -439,13 +488,13 @@ class DigitalViewerTest(unittest.TestCase):
         self.widget.set_source(COUNTER)
         self.widget.probe.setCurrentText('count')
         self.widget.set_input('a', 1)
-        for _ in range(520):
+        for _ in range(HISTORY_POINTS + 8):
             self.widget.simulation.step()
             self.widget.waveform.sample(self.widget.simulation.cycles, self.widget.simulation.values)
         self.widget._refresh()
-        self.assertEqual(len(self.widget.waveform.history), 512)
+        self.assertEqual(len(self.widget.waveform.history), HISTORY_POINTS)
         self.assertEqual(self.widget.waveform.history[0][0], 9)
-        self.assertEqual(self.widget.waveform.history[-1][0], 520)
+        self.assertEqual(self.widget.waveform.history[-1][0], HISTORY_POINTS + 8)
         self.assertIn('count', self.widget.waveform.traces)
         self.assertEqual(self.widget.waveform.traces[0], 'count')
         self.assertNotIn('clk', self.widget.waveform.traces)
@@ -487,6 +536,18 @@ class DigitalViewerTest(unittest.TestCase):
         self.assertEqual(self.events[-1], {})
         self.assertIn('Stopped test simulation', self.widget.status.text())
         self.assertTrue(self.widget.status.isVisible())
+
+    def test_run_sets_live_objects_aside_from_the_collector_and_pause_returns_them(self):
+        import gc
+        self.widget.set_source(COUNTER)
+        self.assertEqual(self.widget.timer.timerType(), Qt.TimerType.PreciseTimer)
+        before = gc.get_freeze_count()
+        self.widget.toggle()
+        self.assertTrue(self.widget.timer.isActive())
+        self.assertGreater(gc.get_freeze_count(), before)
+        self.widget.toggle()
+        self.assertFalse(self.widget.timer.isActive())
+        self.assertEqual(gc.get_freeze_count(), 0)
 
     def test_shutdown_stops_pending_run_timer(self):
         self.widget.set_source(COUNTER)

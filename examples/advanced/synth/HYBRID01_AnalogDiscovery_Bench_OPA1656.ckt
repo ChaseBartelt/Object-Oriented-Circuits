@@ -1,0 +1,85 @@
+// HYBRID-01: Analog Discovery bench hookup, OPA1656 version.
+// One OPA1656 (dual) replaces both LT1677s. It is SOIC-8 only: solder it to
+// a SOIC-8 to DIP-8 adapter and place that like an 8-pin DIP.
+// AD positive supply +5 V -> fpga_5v; AD GND -> breadboard ground rail.
+// OPA1656: pin 8 = +5 V, pin 4 = GND, pins 3 and 5 = divider midpoint (~2.5 V).
+//   Inputs only work up to V+ - 2.25 V (2.75 V on 5 V): keep the bias <= 2.5 V.
+// W1 -> left input bank; W2 -> right. Both: 1 kHz, 100 mV peak (200 mVpp),
+// zero offset. Connect wave-generator GND and scope negatives to common GND.
+// Probe pins 1 and 7 first: ~2.5 V DC plus the inverted input.
+// OUTPUT HEADER -> HeadphoneJackAdapter board (HeadphoneJackAdapter.ckt):
+//   1 = left, 2 = right, 3 = GND. The outputs sit at 2.5 V DC, so ONLY
+//   connect headphones through the adapter, which blocks that DC.
+
+include("OPA1656");
+f = 1k;
+
+// Instrument models only; DC | AC separates supply bias from the test signals.
+VADPower(5V | 0V) between(fpga_5v, 0);
+VADLeft(0V | 0.070710678 Vrms) between(daisy_audio_out1, 0);
+VADRight(0V | 0.070710678 Vrms) between(daisy_audio_out2, 0);
+RbiasTop(10k) between(fpga_5v, vref_2v5);
+RbiasBottom(10k) between(vref_2v5, 0);
+Cref(560nF) between(vref_2v5, 0);
+
+chip OutputHeader3(left, right, gnd) {
+    // Zero-current marker only: a plain 3-pin header, no internal parts.
+    IheaderMarker(0A | 0A) between(left, gnd);
+}
+
+// The separate adapter board, as built from HeadphoneJackAdapter.ckt.
+// Simulation model only: these parts are NOT on this perfboard.
+chip HeadphoneJackAdapter(left, right, gnd, tip, ring) {
+    RseriesLeft(100) between(left, left_mid);
+    CblockLeft(1000uF) between(left_mid, tip);
+    RbleedLeft(1k) between(tip, gnd);
+    RseriesRight(100) between(right, right_mid);
+    CblockRight(10uF) between(right_mid, ring);
+    RbleedRight(1k) between(ring, gnd);
+}
+
+circuit AudioChannel(source, minus, amplifier_out) {
+
+    # Existing input capacitors: 3 x 560nF in parallel = 1.68uF.
+    C1(560nF) between(source, coupled);
+    C2(560nF) between(source, coupled);
+    C3(560nF) between(source, coupled);
+
+    # Inverting voltage gain = -(10k / 10k) = -1.
+    # Change feedback to 20k only if additional gain is needed.
+    Rin(10k) between(coupled, minus);
+    Rfeedback(10k) between(amplifier_out, minus);
+}
+
+main {
+    AudioChannel(daisy_audio_out1, minus_left, amp_left);
+    AudioChannel(daisy_audio_out2, minus_right, amp_right);
+
+    // OPA1656 physical pins, 1 to 8:
+    // 1 out A; 2 minus A; 3 plus A; 4 V-;
+    // 5 plus B; 6 minus B; 7 out B; 8 V+.
+    // Channel A = left, channel B = right. Both plus inputs = 2.5V bias.
+    OPA1656(amp_left, minus_left, vref_2v5, 0,
+            vref_2v5, minus_right, amp_right, fpga_5v);
+
+    // Supply bypass capacitor, close to pins 8 and 4.
+    Cdecouple(100nF) between(fpga_5v, 0);
+
+    // To the headphone jack adapter board.
+    OutputHeader3(amp_left, amp_right, 0);
+
+    // Adapter board and 32 ohm headphones: models only, do NOT solder here.
+    HeadphoneJackAdapter(amp_left, amp_right, 0, jack_tip, jack_ring);
+    RphonesLeft(32) between(jack_tip, 0);
+    RphonesRight(32) between(jack_ring, 0);
+
+    measure = V fpga_5v 0;
+    measure = V vref_2v5 0;
+    measure = V daisy_audio_out1 0;
+    measure = V daisy_audio_out2 0;
+    measure = V amp_left 0;
+    measure = V amp_right 0;
+    measure = V jack_tip 0;
+    measure = V jack_ring 0;
+    perf[A-R,1-24] exclude[VADPower, VADLeft, VADRight, HeadphoneJackAdapter, RphonesLeft, RphonesRight];
+}

@@ -1,0 +1,29 @@
+include("Waveforms.ckt");
+include("Oscillators.ckt");
+
+// Two independent oscillators run together. Change either pitch in Hz.
+chip DualOscillators(MAX10_CLK1_50, RESET, OSC_A, OSC_B, MIX) {
+    MAX10_CLK1_50, RESET = input;
+    OSC_A[16], OSC_B[16], MIX[16] = output;
+    const PITCH_A[16] = 440;
+    const PITCH_B[16] = 110;
+    phase_a[32], phase_b[32] = wire;
+
+    Oscillator(MAX10_CLK1_50, RESET, PITCH_A, phase_a);
+    Oscillator(MAX10_CLK1_50, RESET, PITCH_B, phase_b);
+
+    // Each oscillator can use any of the six waveform blocks.
+    SineWave(phase_a, OSC_A);
+    SineWave(phase_b, OSC_B);
+
+    // Average the two outputs, with room for the sum to avoid overflow.
+    const ZERO17[17] = 0;
+    sum[17] = ZERO17 + OSC_A + OSC_B;
+    MIX = sum >> 1;
+}
+
+main {
+    MAX10_CLK1_50, RESET = input;
+    OSC_A[16], OSC_B[16], MIX[16] = output;
+    DualOscillators(MAX10_CLK1_50, RESET, OSC_A, OSC_B, MIX);
+}

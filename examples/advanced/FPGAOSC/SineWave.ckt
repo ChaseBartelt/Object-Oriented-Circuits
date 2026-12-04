@@ -1,0 +1,79 @@
+// 256-step sine built from a mirrored 64-entry quarter-wave table.
+// phase[32]: one full turn. sample[16]: unsigned, centered at 32768.
+// This midpoint-sampled table produces values from 3 to 65533.
+chip SineWave(phase, sample) {
+    phase[32] = input;
+    sample[16] = output;
+    lower_half[1] = phase[31];
+    backwards[1] = phase[30];
+    quarter_step[6] = backwards ? (phase[29:24] ^ 63) : phase[29:24];
+    height[15] = wire;
+    switch (quarter_step) {
+        case 0: height = 402; break;
+        case 1: height = 1206; break;
+        case 2: height = 2009; break;
+        case 3: height = 2811; break;
+        case 4: height = 3612; break;
+        case 5: height = 4410; break;
+        case 6: height = 5205; break;
+        case 7: height = 5998; break;
+        case 8: height = 6786; break;
+        case 9: height = 7571; break;
+        case 10: height = 8351; break;
+        case 11: height = 9126; break;
+        case 12: height = 9896; break;
+        case 13: height = 10659; break;
+        case 14: height = 11417; break;
+        case 15: height = 12167; break;
+        case 16: height = 12910; break;
+        case 17: height = 13645; break;
+        case 18: height = 14372; break;
+        case 19: height = 15090; break;
+        case 20: height = 15800; break;
+        case 21: height = 16499; break;
+        case 22: height = 17189; break;
+        case 23: height = 17869; break;
+        case 24: height = 18537; break;
+        case 25: height = 19195; break;
+        case 26: height = 19841; break;
+        case 27: height = 20475; break;
+        case 28: height = 21096; break;
+        case 29: height = 21705; break;
+        case 30: height = 22301; break;
+        case 31: height = 22884; break;
+        case 32: height = 23452; break;
+        case 33: height = 24007; break;
+        case 34: height = 24547; break;
+        case 35: height = 25072; break;
+        case 36: height = 25582; break;
+        case 37: height = 26077; break;
+        case 38: height = 26556; break;
+        case 39: height = 27019; break;
+        case 40: height = 27466; break;
+        case 41: height = 27896; break;
+        case 42: height = 28310; break;
+        case 43: height = 28706; break;
+        case 44: height = 29085; break;
+        case 45: height = 29447; break;
+        case 46: height = 29791; break;
+        case 47: height = 30117; break;
+        case 48: height = 30424; break;
+        case 49: height = 30714; break;
+        case 50: height = 30985; break;
+        case 51: height = 31237; break;
+        case 52: height = 31470; break;
+        case 53: height = 31685; break;
+        case 54: height = 31880; break;
+        case 55: height = 32057; break;
+        case 56: height = 32213; break;
+        case 57: height = 32351; break;
+        case 58: height = 32469; break;
+        case 59: height = 32567; break;
+        case 60: height = 32646; break;
+        case 61: height = 32705; break;
+        case 62: height = 32745; break;
+        case 63: height = 32765; break;
+        default: height = 0; break;
+    }
+    sample = lower_half ? 32768 - height : 32768 + height;
+}

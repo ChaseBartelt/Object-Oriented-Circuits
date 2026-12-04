@@ -1,0 +1,67 @@
+// frequency_hz is whole Hz (0..20000); 0 holds phase.
+// phase[32] wraps once per cycle. Each instance keeps its own accumulator.
+// The 50 MHz clock updates every 1042 edges: about 47,984.645 samples/s.
+
+chip FrequencyStep(frequency_hz, phase_step) {
+    frequency_hz[16] = input; phase_step[32] = output;
+    bounded[16], wide[48], rounded[48] = wire;
+    const ZERO48[48] = 0;
+    bounded = frequency_hz > 20000 ? 20000 : frequency_hz;
+    wide = ZERO48 + bounded;
+    // Q16 scale = round(2^48 * 1042 / 50000000) = 5865938515.
+    // Explicit shifts/adds keep this synthesizable in OOC.
+    sum0[48] = wire;
+    sum0 = (wide << 0);
+    sum1[48] = wire;
+    sum1 = sum0 + (wide << 1);
+    sum2[48] = wire;
+    sum2 = sum1 + (wide << 4);
+    sum3[48] = wire;
+    sum3 = sum2 + (wide << 6);
+    sum4[48] = wire;
+    sum4 = sum3 + (wide << 9);
+    sum5[48] = wire;
+    sum5 = sum4 + (wide << 10);
+    sum6[48] = wire;
+    sum6 = sum5 + (wide << 11);
+    sum7[48] = wire;
+    sum7 = sum6 + (wide << 12);
+    sum8[48] = wire;
+    sum8 = sum7 + (wide << 16);
+    sum9[48] = wire;
+    sum9 = sum8 + (wide << 17);
+    sum10[48] = wire;
+    sum10 = sum9 + (wide << 21);
+    sum11[48] = wire;
+    sum11 = sum10 + (wide << 23);
+    sum12[48] = wire;
+    sum12 = sum11 + (wide << 24);
+    sum13[48] = wire;
+    sum13 = sum12 + (wide << 26);
+    sum14[48] = wire;
+    sum14 = sum13 + (wide << 27);
+    sum15[48] = wire;
+    sum15 = sum14 + (wide << 28);
+    sum16[48] = wire;
+    sum16 = sum15 + (wide << 30);
+    sum17[48] = wire;
+    sum17 = sum16 + (wide << 32);
+    rounded = sum17 + 32768;
+    phase_step = rounded[47:16];
+}
+
+chip Oscillator(clk, reset, frequency_hz, phase) {
+    clk, reset = input;
+    frequency_hz[16] = input; phase[32] = output;
+    accumulator[32] = 0;
+    step[32] = wire;
+    FrequencyStep(frequency_hz, step);
+    phase = accumulator;
+    clock(clk, 50MHz) {
+        every(20.833333us) {
+            if (reset) { accumulator = 0; }
+            else { accumulator += step; }
+        }
+    }
+}
+

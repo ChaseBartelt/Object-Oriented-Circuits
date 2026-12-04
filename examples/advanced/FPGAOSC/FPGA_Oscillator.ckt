@@ -1,0 +1,28 @@
+include("Waveforms.ckt");
+
+chip BasicOscillator(MAX10_CLK1_50, RESET, AUDIO) {
+    MAX10_CLK1_50, RESET = input;
+    AUDIO[16] = output;
+    phase[32] = 0;
+
+    // Keep ONE waveform call active.
+    //SineWave(phase, AUDIO);
+    //TriangleWave(phase, AUDIO);
+    //SawWave(phase, AUDIO);
+    SquareWave(phase, AUDIO);
+    //StairWave(phase, AUDIO);
+    //RectifiedSineWave(phase, AUDIO);
+
+    clock(MAX10_CLK1_50, 50MHz) {
+        every(20.833333us) {
+            if (RESET) { phase = 0; }
+            else { phase += 440Hz; }
+        }
+    }
+}
+
+main {
+    MAX10_CLK1_50, RESET = input;
+    AUDIO[16] = output;
+    BasicOscillator(MAX10_CLK1_50, RESET, AUDIO);
+}

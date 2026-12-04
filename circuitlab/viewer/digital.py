@@ -3,13 +3,18 @@
 # Wall-clock pacing, pause/resume accounting, and bounded trace history are UI concerns;
 # they must not alter edge semantics or report simulated cycles that have not been processed.
 
+from bisect import bisect_left, bisect_right
 from collections import deque
 from copy import deepcopy
+import gc
+from itertools import accumulate, islice
 from math import ceil
 from time import perf_counter
 
+import numpy as np
+
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QTimer, Qt, Signal
-from PySide6.QtGui import QActionGroup, QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QActionGroup, QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QTableWidget,
@@ -27,32 +32,70 @@ HIGH = "#55d991"
 LOW = "#999999"
 TRACE_COLORS = ("#55d991", "#6fc5ff", "#ffcf70", "#d7a2ff")
 RUN_WORK_SECONDS = .020
+# Run keeps the window responsive first. Each tick measures the UI work since
+# the last simulation burst (refresh, repaint, Qt) and gives the simulator only
+# what is left of a ~30 frames/s frame, never more than RUN_WORK_SECONDS and
+# never less than MIN_RUN_WORK_SECONDS, so a slow design cannot starve clicks.
+FRAME_SECONDS = 1 / 30
+MIN_RUN_WORK_SECONDS = .005
+# The waveform is the costliest repaint; while running it redraws at most this
+# often. Labels and the schematic still update every tick, and pausing,
+# stepping or clicking always draws the current state at once.
+WAVE_FRAME_SECONDS = 1 / 15
+HISTORY_POINTS = 4096
+BIT_PITCH, BUS_PITCH = 38, 96  # vertical space for a one-bit row and a multi-bit bus row
+ROWS_TOP, AXIS_SPACE = 16, 40
+MIN_SPAN = 8  # zooming in stops at eight cycles across the plot
 
 
 def display_value(value, width):
     return str(value) if width == 1 else f"0x{value:X}"
 
 
+def bus_value(value):
+    return f"0x{value:X} ({value:,})"
+
+
 # Retain cycle coordinates and transition boundaries so skipped rendering samples do not
 # turn a real pulse or plateau into an invented diagonal waveform.
 class DigitalWaveform(QWidget):
-    """One step trace per port/probe, using actual simulated cycle positions."""
+    """One step trace per port/probe, using actual simulated cycle positions.
+
+    Multi-bit buses get taller rows scaled to the values in view. The wheel over
+    the traces zooms the time axis around the pointer, dragging pans, a double
+    click fits the whole history, and hovering reads every row at that cycle.
+    """
+
+    view_changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.history = deque(maxlen=512)
+        self.history = deque(maxlen=HISTORY_POINTS)
         self.traces = ()
         self.widths = {}
         self.clocked = True
         self.event_index = -1
+        self.tops = [ROWS_TOP]
+        # span is the visible cycle count (None fits all history); back is how
+        # far the window's right edge sits before the latest sample (0 = live).
+        self.span, self.back = None, 0
+        self.hover_x = None
+        self._drag = None
+        self.setMouseTracking(True)
         self.setMinimumHeight(150)
+        self.setToolTip("Scroll over the traces to zoom time, drag to pan, double-click to fit all. "
+                        "Scroll over the names to move between rows. Hover to read values.")
 
     def configure(self, traces, widths, *, clocked=True):
         self.traces, self.widths = tuple(traces), dict(widths)
         self.clocked, self.event_index = clocked, -1
         self.history.clear()
-        self.setMinimumHeight(max(150, 38 * len(self.traces) + 45))
+        self.tops = list(accumulate((BUS_PITCH if self.widths[name] > 1 else BIT_PITCH
+                                     for name in self.traces), initial=ROWS_TOP))
+        self.span, self.back, self._drag = None, 0, None
+        self.setMinimumHeight(max(150, self.tops[-1] + AXIS_SPACE))
         self.update()
+        self.view_changed.emit()
 
     def sample(self, cycle, values):
         self.event_index += 1
@@ -65,57 +108,246 @@ class DigitalWaveform(QWidget):
             self.history[-1] = point
         else:
             self.history.append(point)
+        # The owner schedules the repaint (DigitalSimulator._update_waveform),
+        # once per refresh rather than once per sample.
+
+    @property
+    def zoomed(self):
+        return self.span is not None
+
+    def window(self):
+        """Visible (start, end) cycles. A live zoom keeps following new samples."""
+        first, last = self.history[0][0], self.history[-1][0]
+        full = max(1, last - first)
+        if self.span is None or self.span >= full:
+            return first, first + full
+        end = max(first + self.span, last - self.back)
+        return end - self.span, end
+
+    def _plot_x(self):
+        return min(145, self.width() // 3), self.width() - 16
+
+    def _set_window(self, start, span):
+        first, last = self.history[0][0], self.history[-1][0]
+        if span >= last - first:
+            self.span, self.back = None, 0
+        else:
+            end = min(last, max(first + span, start + span))
+            self.span, self.back = span, last - end
         self.update()
+        self.view_changed.emit()
+
+    def wheelEvent(self, event):
+        left, right = self._plot_x()
+        x = event.position().x()
+        if not self.history or x < left or not event.angleDelta().y():
+            event.ignore()  # Names column: let the scroll area move between rows.
+            return
+        start, end = self.window()
+        fraction = min(1.0, (x - left) / max(1, right - left))
+        anchor = start + fraction * (end - start)
+        span = max(MIN_SPAN, (end - start) * (.8 if event.angleDelta().y() > 0 else 1.25))
+        self._set_window(anchor - fraction * span, span)
+        event.accept()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.history and self.zoomed:
+            self._drag = (event.position().x(), *self.window())
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        x = event.position().x()
+        if self._drag is not None:
+            left, right = self._plot_x()
+            origin, start, end = self._drag
+            shift = (origin - x) / max(1, right - left) * (end - start)
+            self._set_window(max(self.history[0][0], start + shift), end - start)
+        left, right = self._plot_x()
+        self.hover_x = x if left <= x <= right else None
+        self.update()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if self.history:
+            self.span, self.back = None, 0
+            self.update()
+            self.view_changed.emit()
+        super().mouseDoubleClickEvent(event)
+
+    def leaveEvent(self, event):
+        self.hover_x = None
+        self.update()
+        super().leaveEvent(event)
+
+    @staticmethod
+    def _trace_pixels(xs, ys, level, width, height):
+        """Row and column indexes of a step trace's pixels, before thickening.
+
+        xs/ys are the in-view samples' columns (0..width-1) and rows; level is
+        the row of the last sample before the view, or None. Every column gets
+        the vertical span its samples reached, joined to the held level, so a
+        bus changing many times inside one pixel still shows its full swing.
+        Built with numpy and scattered straight into the image: no Python loop
+        runs per sample, and no pixel the trace does not touch is visited.
+        """
+        none = level is None
+        if len(ys):
+            starts = np.flatnonzero(np.r_[True, xs[1:] != xs[:-1]])
+            sampled = xs[starts]
+            lows, highs = np.minimum.reduceat(ys, starts), np.maximum.reduceat(ys, starts)
+            lasts = ys[np.r_[starts[1:] - 1, len(ys) - 1]]
+            # A sampled column also joins the level carried in from the left.
+            carried = np.r_[lows[0] if none else level, lasts[:-1]]
+            # Between sampled columns the trace holds the last value it reached.
+            index = np.searchsorted(sampled, np.arange(width), side="right") - 1
+            low = lasts[np.maximum(index, 0)]
+            if not none:
+                low = np.where(index >= 0, low, level)
+            high = low.copy()
+            low[sampled] = np.minimum(lows, carried)
+            high[sampled] = np.maximum(highs, carried)
+            if none:  # nothing to draw left of the first sample
+                high[:sampled[0]] = -1
+        elif not none:
+            low = np.full(width, level, dtype=np.int64)
+            high = low.copy()
+        else:
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+        low, high = np.clip(low, 0, height - 1), np.clip(high, -1, height - 1)
+        counts = np.maximum(high - low + 1, 0)
+        columns = np.repeat(np.arange(width), counts)
+        first = np.repeat(np.cumsum(counts) - counts, counts)
+        rows = np.repeat(low, counts) + np.arange(len(columns)) - first
+        return rows, columns
+
+    @classmethod
+    def _trace_mask(cls, xs, ys, level, width, height):
+        """The trace as a (height + 1, width + 1) boolean image, 2 px thick."""
+        rows, columns = cls._trace_pixels(xs, ys, level, width, height)
+        mask = np.zeros((height + 1, width + 1), dtype=bool)
+        mask[rows, columns] = True
+        mask[rows + 1, columns + 1] = True  # second pixel, one down and right
+        return mask
 
     def paintEvent(self, event):
         painter = QPainter(self)
         dirty = event.rect()
         painter.fillRect(dirty, QColor("#191919"))
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        # Every line here is horizontal or vertical: antialiasing only blurs and slows it.
         painter.setPen(QColor("#f2f2f2"))
         if not self.history:
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No digital signal data")
             return
-        left, right = min(145, self.width() // 3), self.width() - 16
-        first, last = self.history[0][0], self.history[-1][0]
-        span = max(1, last - first)
+        left, right = self._plot_x()
+        start, end = self.window()
+        scale = max(1, right - left) / max(1, end - start)
+        cycles = [point[0] for point in self.history]
+        first_in = bisect_left(cycles, start)
+        last_in = bisect_right(cycles, end)
+        points = list(islice(self.history, first_in, last_in))
+        before = self.history[first_in - 1] if first_in else None
+        xs = np.rint(left + (np.array(cycles[first_in:last_in], dtype=float) - start) * scale).astype(np.int64)
+        hovered = None
+        if self.hover_x is not None:
+            hovered = start + (self.hover_x - left) / scale
+            hovered_values = self.history[max(0, bisect_right(cycles, hovered) - 1)][1]
+        small = painter.font()
+        small.setPointSizeF(max(6.0, small.pointSizeF() * .85))
+        normal = painter.font()
         # A CPU probe can have thousands of dependencies. Paint only rows in
         # the exposed region of the scroll area, including partial rows.
-        first_row = max(0, (dirty.top() - 16) // 38)
-        last_row = min(len(self.traces), (dirty.bottom() - 16) // 38 + 1)
+        first_row = max(0, bisect_right(self.tops, dirty.top()) - 1)
+        last_row = min(len(self.traces), bisect_left(self.tops, dirty.bottom()))
         for row in range(first_row, last_row):
             name = self.traces[row]
-            top = 16 + row * 38
+            top, band = self.tops[row], self.tops[row + 1] - self.tops[row] - 12
+            width = self.widths[name]
+            color = QColor(TRACE_COLORS[row % len(TRACE_COLORS)])
             value = self.history[-1][1][name]
-            label = f"{name}  {display_value(value, self.widths[name])}"
-            label = painter.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, left - 12)
+            raw = [values[name] for _, values in points]
+            earlier = before[1][name] if before is not None else None
+            painter.setFont(normal)
             painter.setPen(QColor("#f2f2f2"))
-            painter.drawText(QRectF(6, top, left - 12, 26), Qt.AlignmentFlag.AlignVCenter, label)
-            painter.setPen(QColor("#393939"))
-            painter.drawLine(QPointF(left, top + 26), QPointF(right, top + 26))
-            path = QPainterPath()
-            previous_y = None
-            maximum = max(1, (1 << self.widths[name]) - 1)
-            for cycle, values in self.history:
-                x = left + (cycle - first) / span * max(1, right - left)
-                y = top + 26 - values[name] / maximum * 22
-                if previous_y is None:
-                    path.moveTo(x, y)
+            if width == 1:
+                label = painter.fontMetrics().elidedText(
+                    f"{name}  {display_value(value, width)}", Qt.TextElideMode.ElideRight, left - 12)
+                painter.drawText(QRectF(6, top, left - 12, band), Qt.AlignmentFlag.AlignVCenter, label)
+                base, height, low, span = top + band, band - 4, 0, 1
+            else:
+                shown = raw + ([earlier] if earlier is not None else [])
+                low, high = min(shown), max(shown)
+                metrics = painter.fontMetrics()
+                painter.drawText(QRectF(6, top + 2, left - 12, 18), Qt.AlignmentFlag.AlignVCenter,
+                                 metrics.elidedText(name, Qt.TextElideMode.ElideRight, left - 12))
+                painter.setPen(color)
+                painter.drawText(QRectF(6, top + 20, left - 12, 18), Qt.AlignmentFlag.AlignVCenter,
+                                 metrics.elidedText(bus_value(value), Qt.TextElideMode.ElideRight, left - 12))
+                painter.setFont(small)
+                painter.setPen(QColor("#8c8c8c"))
+                painter.drawText(QRectF(6, top + 40, left - 12, 16), Qt.AlignmentFlag.AlignVCenter,
+                                 painter.fontMetrics().elidedText(
+                                     f"view {low:,} – {high:,}", Qt.TextElideMode.ElideRight, left - 12))
+                inner = band - 8
+                if high == low:
+                    base, height, span = top + band / 2, 0, 1
                 else:
-                    path.lineTo(x, previous_y)
-                    path.lineTo(x, y)
-                previous_y = y
-            path.lineTo(right, previous_y)
-            painter.setPen(QPen(QColor(TRACE_COLORS[row % len(TRACE_COLORS)]), 1.8))
-            painter.drawPath(path)
-        bottom = 38 * len(self.traces) + 36
+                    base, height, span = top + 4 + inner, inner, high - low
+                painter.setPen(QColor("#2a2a2a"))
+                for level in (top + 4, top + 4 + inner / 2, top + 4 + inner):
+                    painter.drawLine(QPointF(left, level), QPointF(right, level))
+            painter.setPen(QColor("#393939"))
+            painter.drawLine(QPointF(left, top + band), QPointF(right, top + band))
+            # Floats hold buses up to 53 bits exactly. Wider ones subtract as
+            # Python integers first, so a view spanning only a few counts of a
+            # 64+ bit bus still lands on the right rows.
+            if width <= 53:
+                fractions = (np.array(raw, dtype=float) - low) / span
+            else:
+                fractions = np.array([(v - low) / span for v in raw], dtype=float)
+            # Step traces are horizontal and vertical runs on whole pixels, so
+            # they are rasterized directly: stroking a 4096-point polyline cost
+            # ~10 ms per row and stalled Run. Rows are relative to this row's
+            # top, columns to the plot's left edge.
+            ys = np.clip(np.rint(base - height * fractions).astype(np.int64) - top, 0, band)
+            level = (min(band, max(0, round(base - height * (earlier - low) / span) - top))
+                     if earlier is not None else None)
+            rows, columns = self._trace_pixels(xs - left, ys, level, right - left + 1, band + 1)
+            pixels = np.zeros((band + 2, right - left + 2), dtype=np.uint32)
+            pixels[rows, columns] = color.rgba()
+            pixels[rows + 1, columns + 1] = color.rgba()  # 2 px: one down and right
+            image = QImage(pixels.data, pixels.shape[1], pixels.shape[0], pixels.shape[1] * 4,
+                           QImage.Format.Format_ARGB32_Premultiplied)
+            painter.drawImage(QPointF(left, top), image)
+            if hovered is not None:
+                tag = hovered_values[name]
+                tag = display_value(tag, width) if width == 1 else bus_value(tag)
+                painter.setFont(small)
+                box = painter.fontMetrics().boundingRect(tag).adjusted(-4, -2, 4, 2)
+                x = self.hover_x + 6 if self.hover_x + 10 + box.width() < right else self.hover_x - 6 - box.width()
+                box.moveTo(round(x), round(top + band / 2 - box.height() / 2))
+                painter.fillRect(box, QColor(25, 25, 25, 220))
+                painter.setPen(color)
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, tag)
+        painter.setFont(normal)
+        axis = "Cycle" if self.clocked else "Event"
+        if hovered is not None:
+            painter.setPen(QPen(QColor("#9a9a9a"), 1, Qt.PenStyle.DashLine))
+            painter.drawLine(QPointF(self.hover_x, ROWS_TOP), QPointF(self.hover_x, self.tops[-1]))
+        bottom = self.tops[-1] + 20
         if dirty.bottom() < bottom - 16:
             return
         painter.setPen(QColor("#bbbbbb"))
-        axis = "Cycle" if self.clocked else "Event"
-        painter.drawText(QPointF(left, bottom), f"{axis} {first:,}")
+        painter.drawText(QPointF(left, bottom), f"{axis} {round(start):,}")
         painter.drawText(QRectF(left, bottom - 16, right - left, 20),
-                         Qt.AlignmentFlag.AlignRight, f"{axis} {last:,}")
+                         Qt.AlignmentFlag.AlignRight, f"{axis} {round(end):,}")
+        if hovered is not None:
+            painter.setPen(QColor("#f2f2f2"))
+            painter.drawText(QRectF(left, bottom - 16, right - left, 20),
+                             Qt.AlignmentFlag.AlignHCenter, f"{axis} {round(hovered):,}")
 
 
 # Keep the software clock and trace buffers separate from the board programming workflow.
@@ -136,9 +368,16 @@ class DigitalSimulator(QWidget):
         self.user_profile = False
         self.speed = 1.0
         self._last_tick = None
+        self._work_ended = None  # perf_counter() when the last Run burst finished
+        self._wave_painted = float("-inf")  # when the waveform last asked to repaint
+        self._gc_frozen = False  # Run moved existing objects out of the collector's way
         self._target_cycle = 0.0
         self.timer = QTimer(self)
-        self.timer.setInterval(33)
+        # A coarse timer on Windows lands on the 15.6 ms system tick, turning
+        # 33 ms into ~47 ms (21 frames/s) and making idle time look like UI
+        # work to the frame budget in advance(). Precise keeps ~30 frames/s.
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.setInterval(round(FRAME_SECONDS * 1000))
         self.timer.timeout.connect(self.advance)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -226,13 +465,14 @@ class DigitalSimulator(QWidget):
         self.all_ports.setToolTip("Add all input/output ports to the selected signal and its dependencies")
         self.all_ports.toggled.connect(self._configure_traces)
         probes.addWidget(self.all_ports)
-        self.history_label = QLabel("512 points · plateaus compressed")
+        self.history_label = QLabel(f"{HISTORY_POINTS:,} points · plateaus compressed")
         self.history_label.setToolTip(
             "Run keeps a bounded, sampled history. Fast buses may change between samples; "
             "use Step to inspect consecutive cycles. Simulation state is not decimated.")
         probes.addWidget(self.history_label)
         wave_layout.addLayout(probes)
         self.waveform = DigitalWaveform()
+        self.waveform.view_changed.connect(self._update_history_label)
         self.wave_scroll = QScrollArea()
         self.wave_scroll.setWidgetResizable(True)
         self.wave_scroll.setWidget(self.waveform)
@@ -345,7 +585,7 @@ class DigitalSimulator(QWidget):
         self.port_view.configure(None)
         self.hex_display.configure(None)
         self.waveform.configure((), {})
-        self.history_label.setText("512 points · plateaus compressed")
+        self.history_label.setText(f"{HISTORY_POINTS:,} points · plateaus compressed")
         for control in (self.run_button, self.step_button, self.reset_button, self.probe, self.all_ports, self.speed_button):
             control.setEnabled(False)
         self._target_cycle = 0.0
@@ -452,16 +692,30 @@ class DigitalSimulator(QWidget):
         self.wave_scroll.verticalScrollBar().setValue(0)
         self._refresh(sample=True)
 
+    def _update_waveform(self):
+        now = perf_counter()
+        if self.timer.isActive() and now - self._wave_painted < WAVE_FRAME_SECONDS:
+            return
+        self._wave_painted = now
+        self.waveform.update()
+
+    def _update_history_label(self):
+        wave = self.waveform
+        if self.simulation is None or not wave.history:
+            return
+        axis = "Cycles" if self.simulation.clocks else "Events"
+        start, end = wave.window()
+        state = "zoomed · double-click to fit" if wave.zoomed else "sampled"
+        self.history_label.setText(f"{axis} {round(start):,}–{round(end):,} · {state}")
+
     def _refresh(self, *, sample=False):
         sim = self.simulation
         if sim is None:
             return
         if sample:
             self.waveform.sample(sim.cycles, sim.values)
-        if self.waveform.history:
-            axis = "Cycles" if sim.clocks else "Events"
-            first, last = self.waveform.history[0][0], self.waveform.history[-1][0]
-            self.history_label.setText(f"{axis} {first:,}–{last:,} · sampled")
+        self._update_waveform()
+        self._update_history_label()
         for name, control in self.input_buttons.items():
             value = sim.values[name]
             if self._displayed_values.get(name) == value:
@@ -524,6 +778,13 @@ class DigitalSimulator(QWidget):
             self._last_tick = perf_counter()
             # Keep a partial clock period, but never charge paused wall time.
             self._target_cycle = self.simulation.cycles + self._target_cycle % 1
+            # A full garbage collection walks every live object (the compiled
+            # design, the window's widgets) and froze Run for ~150 ms. While
+            # running, set the existing objects aside so collections only scan
+            # what the run creates; shutdown() hands them back to the collector.
+            if not self._gc_frozen:
+                gc.freeze()
+                self._gc_frozen = True
             self.timer.start()
             self.run_button.setText("Pause")
         self._refresh()
@@ -558,10 +819,14 @@ class DigitalSimulator(QWidget):
         self._accrue_time(now)
         sim = self.simulation
         due = max(0, int(self._target_cycle + 1e-7) - sim.cycles)
+        budget = RUN_WORK_SECONDS
+        if self._work_ended is not None:
+            budget = min(budget, max(MIN_RUN_WORK_SECONDS, FRAME_SECONDS - (now - self._work_ended)))
         try:
             if due:
                 sim.advance(due, traces=self.waveform.traces, sample=self.waveform.sample,
-                            sample_every=max(1, ceil(due / 128)), deadline=now + RUN_WORK_SECONDS)
+                            sample_every=max(1, ceil(due / 128)), deadline=now + budget)
+            self._work_ended = perf_counter()
             overdue = max(0, int(self._target_cycle + 1e-7) - sim.cycles)
             lag = overdue / (sim.frequency * self.speed)
             if lag > .1:
@@ -591,6 +856,10 @@ class DigitalSimulator(QWidget):
     def shutdown(self):
         self.timer.stop()
         self._last_tick = None
+        self._work_ended = None
+        if self._gc_frozen:
+            gc.unfreeze()
+            self._gc_frozen = False
         self.pace_label.hide()
         self.run_button.setText("Run")
 

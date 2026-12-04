@@ -282,7 +282,7 @@ The proposed category map is recorded in `circuitlab/model/properties.py` alongs
 | Capacitor | capacitance, voltage, leakage |
 
 - **Electrical circuits:** compile/solve, inspect results or scope waveforms, and export SPICE/LTspice. Chip models are approximations; some catalog devices remain pinout only.
-- **Digital circuits:** use Logic simulation to toggle inputs, step or run clocked behavior, and inspect signals across the design.
+- **Digital circuits:** use Logic simulation to toggle inputs, step or run clocked behavior, and inspect signals across the design. The waveform panel keeps the last 4,096 sample points; multi-bit buses get tall rows scaled to the values in view. Scroll over the traces to zoom time (over the names to move between rows), drag to pan, double-click to fit everything, and hover to read every row at one cycle.
 - **Schematics:** move/rotate parts and wires, open chip internals, and save layout. Layout metadata is embedded in .ckt comments; legacy sidecars still load for migration. Right-click supported components to edit values through the source bridge.
 - **Chip library:** include("74HC00"); resolves a bundled definition. Chip sources are in circuitlab/libraries/chips/; shared drawing defaults are in circuitlab/libraries/layouts/.
 - **Updates:** installed users use **OOC: Check for Updates**. Developers rebuild the VSIX after extension changes; compatible runtime updates can apply live, while registration/loader changes require reload.

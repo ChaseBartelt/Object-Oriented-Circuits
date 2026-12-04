@@ -340,9 +340,15 @@ _COMPARE_AST = {"==": ast.Eq, "!=": ast.NotEq, "<": ast.Lt, "<=": ast.LtE,
                 ">": ast.Gt, ">=": ast.GtE}
 
 
-def _expression(node, names, widths, slots, *, keep_ast=False):
-    """Bind an unsigned HDL expression to one slot-reading bytecode function."""
+def _expression(node, names, widths, slots, *, keep_ast=False, inline=None):
+    """Bind an unsigned HDL expression to one slot-reading bytecode function.
+
+    inline maps hidden wire names to their (tree, names) drivers. Those wires
+    are evaluated in place, masked to their own width, instead of being read
+    from a state slot; reads then report the wires' own inputs.
+    """
     temporary = 0
+    inline = inline or {}
 
     def literal(value):
         return ast.Constant(value=value)
@@ -361,7 +367,7 @@ def _expression(node, names, widths, slots, *, keep_ast=False):
                      else parts[i] for i in range(0, len(parts), 2)]
         return parts[0]
 
-    def bind(tree, level):
+    def bind(tree, level, names=names):
         nonlocal temporary
         if level > 128:
             raise _error("expression depth exceeds the interactive simulator limit.")
@@ -369,7 +375,7 @@ def _expression(node, names, widths, slots, *, keep_ast=False):
         if op == "literal":
             return literal(tree[1]), tree[2], set()
         if op == "concat":
-            pieces = [bind(part, level + 1) for part in tree[1]]
+            pieces = [bind(part, level + 1, names) for part in tree[1]]
             offset, packed = 0, []
             for value, width, _ in reversed(pieces):
                 value = masked(value, width)
@@ -381,27 +387,35 @@ def _expression(node, names, widths, slots, *, keep_ast=False):
                 raise _error(f"unknown generated signal {tree[1]}.")
             name = names[tree[1]]
             width = widths[name]
-            value = ast.Subscript(value=ast.Name(id="values", ctx=ast.Load()),
-                                  slice=literal(slots[name]), ctx=ast.Load())
+            if name in inline:
+                # A folded wire holds its driver's value truncated to the wire,
+                # exactly as settling it into a slot would have stored it.
+                driver, scope = inline[name]
+                inner, _, reads = bind(driver, level + 1, scope)
+                value = masked(inner, width)
+            else:
+                value = ast.Subscript(value=ast.Name(id="values", ctx=ast.Load()),
+                                      slice=literal(slots[name]), ctx=ast.Load())
+                reads = {name}
             if op == "bit":
                 if tree[2] >= width:
                     raise _error("generated bit index is outside its signal.")
-                return masked(binary(value, ast.RShift, literal(tree[2])), 1), 1, {name}
+                return masked(binary(value, ast.RShift, literal(tree[2])), 1), 1, reads
             if op == "slice":
                 high, low = tree[2:]
                 if not 0 <= low <= high < width:
                     raise _error("generated slice is outside its signal.")
                 width = high - low + 1
-                return masked(binary(value, ast.RShift, literal(low)), width), width, {name}
-            return value, width, {name}
-        left, left_width, reads = bind(tree[1], level + 1)
+                return masked(binary(value, ast.RShift, literal(low)), width), width, reads
+            return value, width, reads
+        left, left_width, reads = bind(tree[1], level + 1, names)
         if op == "!":
             return ast.IfExp(test=left, body=literal(0), orelse=literal(1)), 1, reads
         if op == "?:":
-            yes, yes_width, yes_reads = bind(tree[2], level + 1)
-            no, no_width, no_reads = bind(tree[3], level + 1)
+            yes, yes_width, yes_reads = bind(tree[2], level + 1, names)
+            no, no_width, no_reads = bind(tree[3], level + 1, names)
             return ast.IfExp(test=left, body=yes, orelse=no), max(yes_width, no_width), reads | yes_reads | no_reads
-        right, right_width, right_reads = bind(tree[2], level + 1)
+        right, right_width, right_reads = bind(tree[2], level + 1, names)
         width = 1 if op in BOOLEAN else left_width if op in {"<<", ">>"} else max(left_width, right_width)
         if op in _COMPARE_AST:
             value = ast.Compare(left=left, ops=[_COMPARE_AST[op]()], comparators=[right])
@@ -437,6 +451,80 @@ def _expression(node, names, widths, slots, *, keep_ast=False):
     if keep_ast:
         function._digital_ast = value
     return function, width, reads
+
+
+# Generated HDL gives every comparison and if/else or switch branch its own
+# hidden wire: a 64-case table becomes ~130 one-operation nodes, each settled
+# through the priority queue whenever its input changes. Folding a hidden wire
+# into its only reader makes those chains a few larger expressions. Python's
+# conditional expressions still evaluate only the selected branch.
+_FOLD_DEPTH = 32    # deepest folded wire tree; longer chains are cut into chunks
+_SETTLER_DEPTH = 96  # keep every compiled settler under _expression's 128 limit
+
+
+def _tree_reads(node, names, out, level=0):
+    """Collect canonical signal names read anywhere in an expression tree.
+
+    Reports the same depth and unknown-name errors as _expression, which
+    would otherwise be the first to walk the tree.
+    """
+    if level > 128:
+        raise _error("expression depth exceeds the interactive simulator limit.")
+    op = node[0]
+    if op == "literal":
+        return out
+    if op == "concat":
+        for part in node[1]:
+            _tree_reads(part, names, out, level + 1)
+        return out
+    if op in {"name", "bit", "slice"}:
+        if node[1] not in names:
+            raise _error(f"unknown generated signal {node[1]}.")
+        out.add(names[node[1]])
+        return out
+    for child in node[1:2] if op == "!" else node[1:4] if op == "?:" else node[1:3]:
+        _tree_reads(child, names, out, level + 1)
+    return out
+
+
+def _foldable_wires(drivers, order, keep):
+    """Choose hidden drivers to evaluate inside their one reader.
+
+    drivers maps names to (tree, names); order is a topological order; keep
+    holds names that must stay in state slots (visible signals, clocks, and
+    anything a clocked block reads). Returns {name: (tree, names)}.
+    """
+    reads = {name: _tree_reads(tree, scope, set()) for name, (tree, scope) in drivers.items()}
+    readers = {}
+    for name, read in reads.items():
+        for source in read:
+            readers.setdefault(source, []).append(name)
+    folded, depths = {}, {}
+
+    def depth(node, names):
+        op = node[0]
+        if op == "literal":
+            return 1
+        if op == "concat":
+            return 1 + max(depth(part, names) for part in node[1])
+        if op in {"name", "bit", "slice"}:
+            return 1 + depths.get(names[node[1]], 0)
+        children = node[1:2] if op == "!" else node[1:4] if op == "?:" else node[1:3]
+        return 1 + max(depth(child, names) for child in children)
+
+    for name in order:
+        tree, scope = drivers[name]
+        size = depth(tree, scope)
+        if size > _SETTLER_DEPTH:
+            # Too deep with its folded inputs: give those inputs their slots back.
+            for source in reads[name]:
+                if source in folded:
+                    del folded[source], depths[source]
+            size = depth(tree, scope)
+        if (name not in keep and size <= _FOLD_DEPTH
+                and len(readers.get(name, ())) == 1 and readers[name][0] in drivers):
+            folded[name], depths[name] = drivers[name], size
+    return folded
 
 
 def _bytecode_function(body, arguments):
@@ -639,28 +727,50 @@ class DigitalSimulation:
         self._visible_slots = tuple((name, self._slots[name]) for name in self.signals)
         self._initial = [initials.get(name, 0) for name in widths]
         self._drivers, edges, dependencies = {}, [], {}
-        # Compile each driven net into (destination_slot, callable, target_mask).
-        # The target mask models assignment truncation separately from masks
-        # already applied inside the expression's intermediate operations.
+        # Metadata and ordering use each driver's direct reads, including hidden
+        # wires, so probes and diagrams describe the design as written.
         for name, (expression, names) in drivers.items():
-            function, _, reads = _expression(expression, names, widths, self._slots)
-            self._drivers[name] = self._slots[name], function, (1 << widths[name]) - 1
-            dependencies[name] = reads
+            dependencies[name] = _tree_reads(expression, names, set())
         # Keep only driven-net reads as graph predecessors; registers and inputs
         # are already available leaves. A topological order then settles every
         # driver in one pass, regardless of its source declaration order.
         try:
-            order = TopologicalSorter({name: reads & drivers.keys() for name, reads in dependencies.items()}).static_order()
-            self._settlers = []
-            self._readers = [[] for _ in widths]
-            for rank, name in enumerate(order):
-                self._settlers.append(self._drivers[name])
-                for read in dependencies[name]:
-                    self._readers[self._slots[read]].append(rank)
+            order = list(TopologicalSorter({name: reads & drivers.keys() for name, reads in dependencies.items()}).static_order())
         # This ideal model rejects combinational loops instead of trying to
         # iterate them to convergence or assign an analog oscillation behavior.
         except CycleError:
             raise _error("combinational feedback is unsupported.") from None
+        # Clocked blocks read state slots directly, so wires they read keep one.
+        edge_reads = set(self.clocks)
+
+        def statement_reads(rows, names):
+            for row in rows:
+                if row[0] == "write":
+                    _tree_reads(row[2], names, edge_reads)
+                else:
+                    _tree_reads(row[1], names, edge_reads)
+                    statement_reads(row[2], names)
+                    statement_reads(row[3], names)
+        for _, statements, names, _ in blocks:
+            statement_reads(statements, names)
+        # Folded wires are never settled; their slots are unused and nothing
+        # reads them (the fast planner binds driver trees, not wire slots).
+        folded = _foldable_wires(drivers, order, visible | edge_reads)
+        # Compile each remaining driven net into (destination_slot, callable,
+        # target_mask). The target mask models assignment truncation separately
+        # from masks already applied inside the expression's operations.
+        self._settlers = []
+        self._readers = [[] for _ in widths]
+        for name in order:
+            if name in folded:
+                continue
+            expression, names = drivers[name]
+            function, _, reads = _expression(expression, names, widths, self._slots, inline=folded)
+            self._drivers[name] = self._slots[name], function, (1 << widths[name]) - 1
+            rank = len(self._settlers)
+            self._settlers.append(self._drivers[name])
+            for read in reads:
+                self._readers[self._slots[read]].append(rank)
 
         # Bind clocked rows into executable full writes, masked partial writes,
         # and branches. Return their target set for clock-driver ownership checks.
@@ -938,6 +1048,10 @@ class DigitalSimulation:
             raise _error("sample interval must be a positive integer.")
         start = self.cycles
         target = start + cycles
+        # An interval cut short by the planner ends just before a branch or wrap
+        # changes, so planning the next cycle would only return a one-cycle step.
+        # Step it directly; step() is the exact interpreter either way.
+        event_next = False
         while self.cycles < target:
             # deadline is an absolute perf_counter() time, checked between intervals.
             # The current interval is not interrupted partway through, so callers
@@ -950,13 +1064,16 @@ class DigitalSimulation:
             # The fast planner returns (safe_count, {slot: (delta, mask)}) only for
             # updates proved exact over that interval. Missing/one-cycle plans use
             # the full interpreter, preserving all branch and partial-write behavior.
-            plan = self._fast_plan.span(self._values, limit, traces) if limit > 1 and self._fast_plan is not None else None
+            plan = (self._fast_plan.span(self._values, limit, traces)
+                    if limit > 1 and self._fast_plan is not None and not event_next else None)
             if plan is None or plan[0] == 1:
+                event_next = False
                 self.step()
                 if sample is not None:
                     sample(self.cycles, self.values)
                 continue
             count, increments = plan
+            event_next = count < limit
 
             # A proven interval can update changing registers arithmetically. Leave
             # held state alone, then recompute all combinational values and publish

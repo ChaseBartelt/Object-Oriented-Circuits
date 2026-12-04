@@ -26,6 +26,26 @@ OPS = {"+": operator.add, "-": operator.sub, "&": operator.and_,
 BOOLEAN = {"==", "!=", "<", "<=", ">", ">=", "&&", "||"}
 
 
+# span() proves to this horizon and lets the caller's limit cap the result.
+_FAR = 1 << 62
+# Cache bounds: distinct read-slot sets per trace list, and states per set.
+_PROOF_SHAPES, _PROOF_STATES = 8, 4096
+_MISSING = object()
+
+
+class _ReadRecorder:
+    """Records which state slots a proof reads, for its cache key."""
+
+    __slots__ = ("values", "read")
+
+    def __init__(self, values):
+        self.values, self.read = values, set()
+
+    def __getitem__(self, slot):
+        self.read.add(slot)
+        return self.values[slot]
+
+
 # The caller catches this to disable acceleration while keeping normal
 # simulation available. It is a planning limit, not a circuit syntax error.
 class PlanLimit(Exception):
@@ -42,6 +62,14 @@ class _Expr:
     # literal integer, signal slot, or bit offset. width controls truncation.
     args: tuple
     width: int
+
+    # Trees are immutable memo keys looked up many times per span. The default
+    # dataclass hash would rehash every nested child on each lookup.
+    def __post_init__(self):
+        object.__setattr__(self, "_hash", hash((self.op, self.args, self.width)))
+
+    def __hash__(self):
+        return self._hash
 
 
 # An unsigned wrap ends the interval over which one affine formula is valid.
@@ -166,10 +194,62 @@ class FastPlan:
         self.traces = {name: bind(("name", name), identity)
                        for name in visible if widths[name] == 1 and name not in clocks}
 
+        # State slots each trace reads. A trace whose slots all hold still over
+        # an interval cannot change in it, so its transition check is skipped.
+        def leaves(expr, found):
+            if expr.op == "signal":
+                found.add(expr.args[0])
+            elif expr.op != "literal":
+                for arg in expr.args:
+                    if isinstance(arg, _Expr):
+                        leaves(arg, found)
+            return found
+
+        self.trace_slots = {name: frozenset(leaves(expr, set())) for name, expr in self.traces.items()}
+        # Proofs keyed by the state they read; see span().
+        self._proofs = {}
+
+    def span(self, values, limit, traces=()):
+        """Return a proven interval and increments, or None to use one step.
+
+        A proof depends only on the requested traces and the state slots it
+        actually read, never on the slots it skipped. It is proved once to a
+        far horizon and reused whenever those slots hold the same values again;
+        any prefix of a proven interval is exact, so the caller's limit caps it.
+        Repeating logic, such as a counter released by the same reset value
+        every audio frame, then plans in a dictionary lookup.
+        """
+        if not isinstance(traces, tuple):
+            traces = tuple(traces)
+        entries = self._proofs.setdefault(traces, [])
+        for slots, table in entries:
+            proof = table.get(tuple(values[slot] for slot in slots), _MISSING)
+            if proof is not _MISSING:
+                break
+        else:
+            recorder = _ReadRecorder(values)
+            proof = self._prove(recorder, _FAR, traces)
+            slots = tuple(sorted(recorder.read))
+            for known, table in entries:
+                if known == slots:
+                    break
+            else:
+                if len(entries) >= _PROOF_SHAPES:
+                    entries.clear()
+                table = {}
+                entries.append((slots, table))
+            if len(table) >= _PROOF_STATES:
+                table.clear()
+            table[tuple(values[slot] for slot in slots)] = proof
+        if proof is None:
+            return None
+        count, increments = proof
+        return min(count, limit), increments
+
     # Return a safe span only when every relevant branch and update remains predictable.
     # Uncertain dependencies fall back to one-cycle interpretation rather than guessing.
-    def span(self, values, limit, traces=()):
-        """Return a proven interval and increments, or None to use one step."""
+    def _prove(self, values, limit, traces=()):
+        """Prove an interval from the current state, uncached (see span)."""
         # writes maps a selected destination slot to (RHS expression, width).
         # guards records the conditions on the currently selected paths; those
         # paths must stay selected for all edges included in the bulk update.
@@ -343,7 +423,7 @@ class FastPlan:
         # fresh evaluation, since high-clock memo entries describe another phase.
         for name in traces:
             expr = self.traces.get(name)
-            if expr is not None:
+            if expr is not None and any(deltas.get(slot) for slot in self.trace_slots[name]):
                 _, slope, bound = evaluate(expr, deltas, limit + 1, high=False)
                 # A moving one-bit value needs cycle-by-cycle observation. Otherwise
                 # the first possible transition limits the skip; the caller samples

@@ -1,0 +1,27 @@
+include("Waveforms.ckt");
+include("Oscillators.ckt");
+include("Modulation.ckt");
+
+// FM_ON: 0 = plain carrier, 1 = the modulator changes its frequency.
+chip FMOscillator(MAX10_CLK1_50, RESET, FM_ON, CARRIER, MODULATOR, FREQUENCY_HZ) {
+    MAX10_CLK1_50, RESET, FM_ON = input;
+    CARRIER[16], MODULATOR[16], FREQUENCY_HZ[16] = output;
+    const CARRIER_HZ[16] = 440;
+    const MODULATOR_HZ[16] = 110;
+    const DEPTH_HZ[8] = 100;
+    depth[8] = FM_ON ? DEPTH_HZ : 0;
+    carrier_phase[32], modulator_phase[32] = wire;
+
+    Oscillator(MAX10_CLK1_50, RESET, MODULATOR_HZ, modulator_phase);
+    SineWave(modulator_phase, MODULATOR);
+
+    FMFrequency(CARRIER_HZ, MODULATOR, depth, FREQUENCY_HZ);
+    Oscillator(MAX10_CLK1_50, RESET, FREQUENCY_HZ, carrier_phase);
+    SineWave(carrier_phase, CARRIER);
+}
+
+main {
+    MAX10_CLK1_50, RESET, FM_ON = input;
+    CARRIER[16], MODULATOR[16], FREQUENCY_HZ[16] = output;
+    FMOscillator(MAX10_CLK1_50, RESET, FM_ON, CARRIER, MODULATOR, FREQUENCY_HZ);
+}

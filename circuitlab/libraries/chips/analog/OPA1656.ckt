@@ -1,0 +1,38 @@
+
+# OPA1656 - Dual Low-Noise FET/CMOS-Input Audio Op Amp
+# 8-pin SOIC (D) only, datasheet pin order. No DIP version exists:
+# use a SOIC-8 to DIP-8 adapter board on perfboard or breadboard.
+# Supply 4.5 V to 36 V single, or +/-2.25 V to +/-18 V.
+# Typical values from TI SBOS901C (VS = +/-18 V, 25 C).
+
+chip OPA1656(out1, minus1, plus1, vminus,
+             plus2, minus2, out2, vplus) {
+
+    # Two independent amplifier channels
+    op1(plus1, minus1, out1, vplus, vminus);
+    op2(plus2, minus2, out2, vplus, vminus);
+
+    # Shared amplifier characteristics
+    analog (op1, op2) {
+        gain = 3.16e7;          # 150 dB open loop into 600 ohm
+        gbw = 53MHz;            # 20 MHz unity-gain bandwidth
+        slew = 24V/us;
+        offset = 0.5mV;
+
+        # Inputs reach the negative rail but stop 2.25 V below V+.
+        # On a single 5 V supply that is 2.75 V: keep the bias at or
+        # below 2.5 V.
+        common.min = vminus;
+        common.max = vplus - 2.25V;
+        common.rejection = 120dB;
+
+        # Output swings to within 0.25 V of each rail (2 kohm load) and
+        # can source/sink about 100 mA. Not set as output bounds here,
+        # because bounds block native AC analysis.
+    }
+
+    # Total supply current for both channels (3.9 mA each)
+    analog {
+        supply.current.total = 7.8mA;
+    }
+}

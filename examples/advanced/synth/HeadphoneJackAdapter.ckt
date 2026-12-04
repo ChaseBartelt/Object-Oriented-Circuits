@@ -1,0 +1,78 @@
+// Headphone jack adapter: plug any test design into the 3-pin header,
+// plug headphones into the jack. Build it once on a small perfboard.
+//
+// HEADER (3-pin, 0.1"): 1 = LEFT in, 2 = RIGHT in, 3 = GND.
+//   Wire the design's left/right outputs to pins 1/2 and its ground to pin 3.
+// JACK (your 5-pin TRS): 1 = sleeve/GND, 2 = ring/right, 5 = tip/left.
+//   Pins 3/4 are the plug-detect switch contacts: leave them unconnected.
+//   Confirm the physical contacts with a continuity check before soldering.
+//
+// Each channel, in signal order:
+//   Rseries 100 ohm - limits current when the plug shorts tip/ring/sleeve
+//                     while it is being inserted, and keeps op amps stable
+//                     into the headphone cable.
+//   Cblock          - electrolytic, + leg toward the header (design side),
+//                     rated 6.3 V or more. Blocks DC (e.g. a single-supply
+//                     op amp resting at 2.5 V) from the headphones.
+//                     Left: 1000 uF. Right: 10 uF (the parts on hand).
+//                     Both are identical at 1 kHz; the right side rolls off
+//                     bass below ~120 Hz. Swap in a matching big cap later.
+//   Rbleed 1k       - jack side to GND. Holds the jack at 0 V DC so the cap
+//                     cannot pop when the plug goes in. 1k (not 10k) so the
+//                     1000 uF settles in ~5 s instead of ~50 s.
+//
+// USE: power the design, wait ~5 s, THEN plug in the headphones.
+//      Unplug before powering down (the 1000 uF holds 2.5 V and thumps).
+// TESTING AudioChannel: short across its 560 nF Coutput, otherwise that
+//      small cap is still in series and cuts everything below ~2 kHz.
+//
+// Into 32 ohm headphones: about -12 dB level (from the 100 ohm resistors).
+
+f = 1k;
+
+chip AdapterHeader3(left, right, gnd) {
+    // Zero-current marker only: a plain 3-pin header, no internal parts.
+    IheaderMarker(0A | 0A) between(left, gnd);
+}
+
+chip HeadphoneJack5(sleeve, ring, aux3, aux4, tip) {
+    // Zero-current marker only: NOT a physical part or a headphone load.
+    IcontactMarker(0A | 0A) between(tip, sleeve);
+}
+
+// ---- Bench models for simulation only: do NOT solder these. ----
+// Stand-in for a single-supply design output: 2.5 V DC rest + 100 mV peak.
+VtestLeft(2.5V | 0.070710678 Vrms) between(in_left, 0);
+VtestRight(2.5V | 0.070710678 Vrms) between(in_right, 0);
+
+main {
+    AdapterHeader3(in_left, in_right, 0);
+
+    // Left channel -> tip
+    RseriesLeft(100) between(in_left, left_mid);
+    CblockLeft(1000uF) between(left_mid, jack_tip);
+    RbleedLeft(1k) between(jack_tip, 0);
+
+    // Right channel -> ring
+    RseriesRight(100) between(in_right, right_mid);
+    CblockRight(10uF) between(right_mid, jack_ring);
+    RbleedRight(1k) between(jack_ring, 0);
+
+    HeadphoneJack5(0, jack_ring, jack_sw3, jack_sw4, jack_tip);
+
+    // 32 ohm headphone models: simulation only, do NOT solder.
+    RphonesLeft(32) between(jack_tip, 0);
+    RphonesRight(32) between(jack_ring, 0);
+
+    measure = V in_left 0;
+    measure = V left_mid 0;
+    measure = V jack_tip 0;
+    measure = V in_right 0;
+    measure = V jack_ring 0;
+    perf[A-J,1-14] exclude[VtestLeft, VtestRight, RphonesLeft, RphonesRight];
+}
+
+
+# @ooc-layout-begin padding=2
+# {"version":1,"mode":"auto","layouts":[[null,"auto",{"symbols":[["@method:0","H",["in_left","in_right","0"],[5,-0.5],[8,-0.5],"+"],["@method:1","H",["0","jack_ring","jack_sw3","jack_sw4","jack_tip"],[5,-4.0],[8,-4.0],"+"],["RseriesLeft","R",["in_left","left_mid"],[4,0],[4,-2],"+"],["CblockLeft","C",["left_mid","jack_tip"],[4.0,-2.0],[6.0,-2.0],"+"],["RbleedLeft","R",["jack_tip","0"],[8.0,-1.0],[10.0,-1.0],"+"],["RseriesRight","R",["in_right","right_mid"],[3,-1],[3,-3],"+"],["CblockRight","C",["right_mid","jack_ring"],[4,-3],[4,-5],"+"],["RbleedRight","R",["jack_ring","0"],[3,-4],[3,-6],"+"],["VtestLeft","V",["in_left","0"],[3,5],[3,3],"+"],["VtestRight","V",["in_right","0"],[7,5],[7,3],"+"],["RphonesLeft","R",["jack_tip","0"],[9.0,4.0],[9.0,2.0],"+"],["RphonesRight","R",["jack_ring","0"],[3,10],[3,8],"+"]],"wires":{"0":[[[9.0,0.0],[8.0,0.0]],[[8.0,3.0],[8.0,0.0]],[[7.0,3.0],[8.0,3.0]],[[3.0,3.0],[7.0,3.0]],[[3.0,8.0],[3.5,8.0]],[[3.5,8.0],[3.5,3.0]],[[5.0,-3.0],[4.5,-3.0]],[[4.5,-3.0],[4.5,3.0]],[[3.0,-6.0],[4.5,-6.0]],[[4.5,-6.0],[4.5,-3.0]]],"right_mid":[[[4.0,-3.0],[3.0,-3.0]]],"left_mid":[],"in_right":[[[3.0,-1.0],[5.0,-1.0]],[[7.0,5.0],[5.5,5.0]],[[5.5,5.0],[5.5,-1.0]],[[5.5,-1.0],[5.0,-1.0]]],"in_left":[[[4.0,0.0],[5.0,0.0]],[[3.0,5.0],[4.0,5.0]],[[4.0,5.0],[4.0,0.0]]],"jack_tip":[[[8.0,-2.0],[8.0,-3.0]],[[9.0,-2.0],[8.0,-2.0]],[[10.0,3.0],[10.0,-2.0]],[[10.0,-2.0],[9.0,-2.0]],[[6.0,-2.0],[8.0,-2.0]]],"jack_ring":[[[3.0,-4.0],[5.0,-4.0]],[[4.0,-5.0],[4.0,-4.0]],[[3.0,10.0],[2.5,10.0]],[[2.5,10.0],[2.5,-4.0]],[[2.5,-4.0],[3.0,-4.0]]]},"junctions":{},"labels":{},"grounds":[],"ground_names":[],"ground_rotations":[],"connectors":[],"boundary":{},"rotations":{"RphonesLeft":1,"RbleedLeft":3},"crossings":[],"label_offsets":[],"pin_grid":1,"compact_labels":["CblockLeft","CblockRight","RbleedLeft","RbleedRight","RphonesLeft","RphonesRight","RseriesLeft","RseriesRight","VtestLeft","VtestRight"],"underside_wires":{"in_right":[[[3.0,-1.0],[5.5,-1.0]],[[5.5,-1.0],[5.5,5.0]],[[5.5,5.0],[7.0,5.0]]],"in_left":[[[3.0,5.0],[4.0,5.0]],[[4.0,0.0],[4.0,5.0]],[[4.0,0.0],[5.0,0.0]]],"jack_ring":[[[3.0,-4.0],[5.0,-4.0]],[[4.0,-5.0],[4.0,-4.0]]]}}]],"logic":{"schematic":{},"simulation":{}}}
+# @ooc-layout-end

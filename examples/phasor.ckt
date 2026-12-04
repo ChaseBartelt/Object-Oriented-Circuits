@@ -1,0 +1,7 @@
+Vpos(1V) between(vcc, 0);
+
+main{
+    R1(1E3) between(vcc, w1);
+    C(10E-9) between(w1, 0);
+
+}
