@@ -504,6 +504,19 @@ window.close()
         self.assertTrue(self.window.views.isTabVisible(self.window.digital_tab))
         return source
 
+    def test_logic_tab_hides_the_oscilloscope_button_and_waveforms_open_beside(self):
+        self.open_logic_playground()
+        window = self.window
+        window.views.setCurrentIndex(window.digital_tab)
+        self.app.processEvents()
+        self.assertFalse(window.scope_toggle.isVisible())
+        digital = window.digital
+        self.assertTrue(digital.wave_panel.isVisible())  # waveforms start open, beside the schematic
+        self.assertGreater(digital.wave_panel.x(), digital.tabs.x() + digital.tabs.width() - 1)
+        window.views.setCurrentIndex(0)
+        self.app.processEvents()
+        self.assertTrue(window.scope_toggle.isVisible())
+
     def test_large_digital_preview_keeps_events_running_and_discards_old_results(self):
         source = "chip invert(a,y) { a = input; y = output; y = !a; }\n"
         self.path.write_text(source + "/*" + (" " * 65536) + "*/", encoding="utf-8")
@@ -586,7 +599,7 @@ window.close()
         self.assertEqual(schematic.logic_sample['counter'], 1)
         digital.probe.setCurrentText('counter')
         self.assertIn('counter', digital.waveform.traces)
-        self.assertEqual(digital.waveform.history[-1][1]['counter'], 1)
+        self.assertEqual(digital.waveform.value(-1, 'counter'), 1)
         with patch('circuitlab.viewer.digital.perf_counter', return_value=perf_counter() + 60) as clock:
             digital.toggle()
             self.assertTrue(digital.timer.isActive())

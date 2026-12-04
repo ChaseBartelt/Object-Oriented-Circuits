@@ -1,0 +1,64 @@
+FPGA FM -> DAISY SEED3 -> SCARLETT
+
+FILES
+Seed3FpgaFM.sof: FM FPGA image for DE10-Lite / MAX 10 10M50DAF484C7G.
+DaisySeed3_FpgaControl.bin: existing 48 kHz PCM-to-DAC bridge, unchanged.
+build_checks.json: simulation, fitted timing, pin and checksum evidence.
+
+1. LOAD THE DAISY BRIDGE
+Disconnect the FPGA's power connection to the Daisy while flashing over USB.
+Connect the Seed3 USB. Hold BOOT, press/release RESET, then release BOOT.
+In Chrome at https://flash.daisy.audio/ choose File Upload, select
+DaisySeed3_FpgaControl.bin, then Flash and select the Daisy DFU device.
+Use the direct built-in STM32 bootloader path that worked for your earlier test.
+Afterward disconnect Daisy USB before reconnecting FPGA-supplied power.
+The old Daisy oscillator program cannot receive this FPGA audio stream.
+
+2. CHECK WIRING WITH BOTH BOARDS OFF
+These are PHYSICAL HEADER PIN NUMBERS, not GPIO numbers.
+DE10-Lite JP1 pin 1  -> Daisy pin 15: UART TX to RX.
+DE10-Lite JP1 pin 2  <- Daisy pin 14: UART RX from TX.
+DE10-Lite JP1 pin 4  <- Daisy pin 35: audio bit clock (BCLK).
+DE10-Lite JP1 pin 5  <- Daisy pin 34: audio frame clock (FS).
+DE10-Lite JP1 pin 6  -> Daisy pin 32: FPGA audio data to Daisy SAI2 SD B.
+DE10-Lite JP1 pin 12 -- Daisy pin 40 and existing common ground.
+Keep the existing JP1 pin 11 (+5 V) -> Daisy pin 39 (VIN) power arrangement.
+Keep Daisy AGND pin 20 connected to the existing analog adapter ground.
+All UART/audio signal wires are 3.3 V logic. +5 V goes only to VIN.
+MCLK and return-audio wiring are not required for this playback test.
+
+3. LOAD THE FPGA FM IMAGE
+Power the connected boards normally. Connect the DE10-Lite's USB-Blaster USB.
+Open Quartus Programmer, select USB-Blaster under Hardware Setup and JTAG mode.
+Add Seed3FpgaFM.sof, enable Program/Configure, then Start.
+This SOF is temporary FPGA RAM configuration: reload it after a power cycle.
+
+4. FIRST SOUND TEST
+Use the existing Daisy-to-Scarlett adapter, with separate LINE inputs for L/R.
+Start with the Scarlett monitoring level low.
+Put SW3 and SW4 UP; put every other switch DOWN.
+Expected: left carrier 440 Hz, right carrier 880 Hz, sine modulator 110 Hz.
+The fixed FM depth is 100 Hz on the left and 200 Hz on the right.
+It changes the carrier frequency each audio frame; the modulator is not mixed in.
+The 4:1 carrier/modulator ratio follows the selected pitch; depth stays fixed.
+SW9 UP mutes; SW8 UP raises digital peak from 25% to 50%.
+SW6/SW7 choose the existing carrier sine/triangle/saw/square shapes.
+LEDR9 means the control link is acknowledged. Daisy USER LED means callbacks run.
+Those lights alone do not prove that audio wires are carrying valid PCM.
+
+IF THERE IS NO SOUND
+LEDR9 off: check crossed UART wires, common ground and the Daisy bridge firmware.
+LEDR9 on: check SW9 down and audio wires JP1 4->35, 5->34, 6->32.
+With a scope, expect approximately 3.072 MHz BCLK and 48 kHz frame clock.
+After an FPGA power cycle, reload the SOF.
+
+STATUS
+Quartus compile, timing and all 14 VHDL simulation checks passed.
+FM samples passed through the simulated serializer without bit changes.
+Hardware playback has not been tested; this session could not access USB-Blaster.
+The original non-FM firmware images remain in the parent firmware folder.
+
+SOURCE REFERENCES
+Seed3 pins: https://daisy.nyc3.cdn.digitaloceanspaces.com/products/seed3/Seed3-Pinout.pdf
+DE10-Lite JP1: https://fpgacademy.org/Downloads/DE10_Lite_User_Manual.pdf (page 30)
+Daisy programmer: https://flash.daisy.audio/

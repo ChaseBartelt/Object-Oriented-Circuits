@@ -4,6 +4,10 @@ use ieee.numeric_std.all;
 use work.audio_waveforms.all;
 
 entity audio_dds is
+    generic (
+        ENABLE_FM : boolean := false;
+        FM_DEPTH_HZ : natural range 0 to 2000 := 100
+    );
     port (
         clk, reset, frame_tick : in std_logic;
         enabled, gate : in std_logic;
@@ -16,6 +20,17 @@ entity audio_dds is
 end entity;
 
 architecture rtl of audio_dds is
+    -- Same rounded 48 kHz phase conversion as phase_step, with zero and
+    -- sub-20 Hz modulation depths allowed (the carrier's clamp is unchanged).
+    function depth_phase_step(hz : natural) return phase_t is
+        constant SCALE : unsigned(35 downto 0) := x"15D867C3F";
+        variable product : unsigned(51 downto 0);
+    begin
+        product := to_unsigned(hz,16) * SCALE + to_unsigned(32768,52);
+        return product(47 downto 16);
+    end;
+    constant FM_ACTIVE : boolean := ENABLE_FM and FM_DEPTH_HZ /= 0;
+    constant FM_DEPTH_STEP : phase_t := depth_phase_step(FM_DEPTH_HZ);
     signal phase_left, phase_right : phase_t := (others => '0');
     signal step_left, step_right : phase_t := (others => '0');
     signal target_left : phase_t := phase_step(to_unsigned(110,16));
@@ -27,6 +42,10 @@ architecture rtl of audio_dds is
     signal product_left, product_right : signed(48 downto 0) := (others => '0');
     signal shape_latched : unsigned(1 downto 0) := (others => '0');
     signal stage : natural range 0 to 3 := 0;
+    signal mod_phase : phase_t := (others => '0');
+    signal mod_raw : sample_t := (others => '0');
+    signal mod_product : signed(56 downto 0) := (others => '0');
+    signal fm_delta : signed(33 downto 0) := (others => '0');
     function slew_step(current, target : phase_t) return phase_t is
         variable difference, result : signed(33 downto 0);
     begin
@@ -40,6 +59,7 @@ begin
         variable right_hz : unsigned(16 downto 0);
         variable bounded_level : unsigned(9 downto 0);
         variable target_gain, difference, change : signed(31 downto 0);
+        variable next_left_phase, next_right_phase : signed(33 downto 0);
     begin
         if rising_edge(clk) then
             -- Calculate expensive Hz-to-phase targets only when the committed
@@ -56,14 +76,31 @@ begin
                 step_left <= target_left; step_right <= target_right;
                 gain <= (others => '0'); stage <= 0; samples_valid <= '0';
                 left_sample <= (others => '0'); right_sample <= (others => '0');
+                mod_phase <= (others => '0'); mod_raw <= (others => '0');
+                mod_product <= (others => '0'); fm_delta <= (others => '0');
             else
                 if enabled = '0' then
                     gain <= (others => '0');
                     left_sample <= (others => '0'); right_sample <= (others => '0');
                 end if;
                 if frame_tick = '1' then
-                    phase_left <= phase_left + step_left;
-                    phase_right <= phase_right + step_right;
+                    if FM_ACTIVE then
+                        -- Independent sine modulator at one quarter of the
+                        -- smoothed left pitch. The prior completed frame's
+                        -- signed delta changes frequency, not lookup phase.
+                        mod_phase <= mod_phase + shift_right(step_left,2);
+                        next_left_phase := signed("00" & phase_left)
+                                           + signed("00" & step_left) + fm_delta;
+                        next_right_phase := signed("00" & phase_right)
+                                            + signed("00" & step_right)
+                                            + shift_left(fm_delta,1);
+                        -- Low 32 bits retain phase wrap, including through-zero FM.
+                        phase_left <= unsigned(next_left_phase(31 downto 0));
+                        phase_right <= unsigned(next_right_phase(31 downto 0));
+                    else
+                        phase_left <= phase_left + step_left;
+                        phase_right <= phase_right + step_right;
+                    end if;
                     -- One-pole pitch tau 1024/48000 = 21.3 ms.
                     step_left <= slew_step(step_left,target_left);
                     step_right <= slew_step(step_right,target_right);
@@ -86,15 +123,25 @@ begin
                 elsif stage = 1 then
                     raw_left <= waveform_sample(phase_left,shape_latched);
                     raw_right <= waveform_sample(phase_right,shape_latched);
+                    if FM_ACTIVE then
+                        mod_raw <= waveform_sample(mod_phase,"00");
+                    end if;
                     stage <= 2;
                 elsif stage = 2 then
                     product_left <= raw_left * gain_latched;
                     product_right <= raw_right * gain_latched;
+                    if FM_ACTIVE then
+                        mod_product <= mod_raw * signed('0' & FM_DEPTH_STEP);
+                    end if;
                     stage <= 3;
                 elsif stage = 3 then
                     if enabled = '1' then
                         left_sample <= product_left(47 downto 24);
                         right_sample <= product_right(47 downto 24);
+                    end if;
+                    if FM_ACTIVE then
+                        -- Signed sine is Q23; register the next frame's delta.
+                        fm_delta <= resize(shift_right(mod_product,23),fm_delta'length);
                     end if;
                     samples_valid <= '1'; stage <= 0;
                 end if;

@@ -4,7 +4,9 @@ use ieee.numeric_std.all;
 use std.env.all;
 use work.audio_waveforms.all;
 
-entity tb_audio_path is end entity;
+entity tb_audio_path is
+    generic (ENABLE_FM : boolean := false);
+end entity;
 architecture test of tb_audio_path is
     constant HALF_BIT : time := 162760416 fs;
     signal clk : std_logic := '0';
@@ -17,6 +19,7 @@ begin
     clk <= not clk after 10 ns;
     dds_reset <= reset or not framed;
     dds : entity work.audio_dds
+        generic map (ENABLE_FM => ENABLE_FM, FM_DEPTH_HZ => 100)
         port map (clk=>clk,reset=>dds_reset,frame_tick=>tick,enabled=>'1',gate=>'1',
                   frequency=>to_unsigned(440,16),shape=>shape,level=>to_unsigned(500,10),
                   left_sample=>l,right_sample=>r,samples_valid=>ready);

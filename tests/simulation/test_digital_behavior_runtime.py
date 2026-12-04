@@ -171,14 +171,14 @@ class BehavioralViewerTest(unittest.TestCase):
         self.assertEqual(self.widget.simulation.values['y'], 200)
         self.assertIn('0xC8 (200)', self.widget.output_labels['y'].text())
         self.assertEqual(self.widget.port_view.input_items['a'].width, 8)
-        self.assertEqual(self.widget.port_view.edge_items['a','__chip__'].pen().color().name(), BUS)
+        self.assertEqual(self.widget.port_view.pin_items['a']._color().name(), BUS)  # bus pins draw blue
         self.assertEqual(self.widget.source, MUX)
 
     def test_schematic_bus_click_uses_same_editor(self):
         with patch('circuitlab.viewer.digital.QInputDialog.getText', return_value=('0b110010', True)):
             self.widget.port_view.input_toggled.emit('b')
         self.assertEqual(self.widget.simulation.values['y'], 50)
-        self.assertEqual(self.widget.waveform.history[-1][1]['y'], 50)
+        self.assertEqual(self.widget.waveform.value(-1, 'y'), 50)
 
     def test_invalid_or_cancelled_bus_edit_keeps_simulation(self):
         original = self.widget.simulation

@@ -15,8 +15,10 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from circuitlab.math.digital import DigitalSimulation
-from circuitlab.viewer.behavior_diagram import BehaviorDiagram
-from circuitlab.viewer.logic_scene import HIGH, LOW, LogicSceneView, _layers
+from PySide6.QtCore import QRectF
+
+from circuitlab.viewer.behavior_diagram import BehaviorDiagram, FAN_IN_LIMIT, dependency_routes, fan_ins
+from circuitlab.viewer.logic_scene import HIGH, LOW, LogicSceneView, PIN_PITCH, READABLE_PX, _Bus, _layers, _readable_px
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +28,31 @@ COUNTER = '''chip Counter(clk,a,y) {
     clock(clk,8Hz) { if(a) { count+=1; } }
     y=count[2];
 }'''
+
+
+class BusRoutingTest(unittest.TestCase):
+    def test_column_skipping_wires_share_one_bus_per_source_column(self):
+        rect = lambda column, row: QRectF(column * 246, row * 84, 180, 58)
+        rects = {f"a{row}": rect(0, row) for row in range(5)}
+        rects |= {"b0": rect(1, 0), "c0": rect(2, 0), "c1": rect(2, 1), "d0": rect(3, 0), "e0": rect(4, 0)}
+        edges = [(f"a{row}", "c0") for row in range(5)] + [("a1", "c1"), ("b0", "d0"), ("c0", "e0")]
+        paths, buses = dependency_routes(rects, edges)
+        self.assertEqual(len(buses), 3)  # from column 0, column 1 and column 2
+        by_source = {bus.members[0][0][0]: bus for bus in buses}
+        self.assertEqual(len(by_source["a"].members), 6)
+        lanes = {round(paths[edge].elementAt(2).y) for edge in by_source["a"].members}
+        self.assertEqual(lanes, {round(by_source["a"].y)})  # one lane, not six
+        # Column 0's bus ends before column 2's starts, so they share a lane;
+        # column 1's overlaps both and gets its own.
+        self.assertEqual(by_source["c"].y, by_source["a"].y)
+        self.assertNotEqual(by_source["b"].y, by_source["a"].y)
+        # More than FAN_IN_LIMIT wires into c0 meet at one arrow.
+        fans = fan_ins(rects, edges)
+        self.assertEqual([fan.target for fan in fans], ["c0"])
+        self.assertGreater(len(fans[0].sources), FAN_IN_LIMIT)
+        ends = {(paths[edge].currentPosition().x(), paths[edge].currentPosition().y())
+                for edge in edges if edge[1] == "c0"}
+        self.assertEqual(ends, {(rects["c0"].left(), rects["c0"].center().y())})
 
 
 class LogicSceneTest(unittest.TestCase):
@@ -58,6 +85,85 @@ class LogicSceneTest(unittest.TestCase):
         self.assertTrue(self.view.viewport().rect().contains(point))
         QTest.mouseClick(self.view.viewport(), Qt.MouseButton.LeftButton, pos=point)
         self.app.processEvents()
+
+    def test_package_view_draws_the_chip_like_the_schematic(self):
+        # Up to 32 pins: down the left side and back up the right, header order.
+        small = DigitalSimulation(COUNTER)
+        self.view.configure(small)
+        pins = self.view.pin_items
+        self.assertFalse(self.view.chip_item.quad)
+        self.assertEqual([pins[name].number for name in ('clk', 'a', 'y')], [1, 2, 3])
+        self.assertEqual((pins['clk'].side, pins['a'].side, pins['y'].side), ('left', 'left', 'right'))
+        self.assertEqual(pins['clk'].kind, 'clock')
+        self.assertIs(self.view.input_items['a'], pins['a'])
+        # Over 32 pins: a square, numbered down the left, across the bottom,
+        # up the right and back across the top, clear of the corners.
+        outputs = [f"out{i}" for i in range(40)]
+        source = (f"chip Wide(a, {', '.join(outputs)}) {{ a = input; {', '.join(outputs)} = output; "
+                  + " ".join(f"{name} = a;" for name in outputs) + " }")
+        wide = DigitalSimulation(source)
+        self.view.configure(wide)
+        chip, pins = self.view.chip_item, self.view.pin_items
+        self.assertTrue(chip.quad)
+        self.assertEqual(chip.boundingRect().width(), chip.boundingRect().height())
+        sides = [pins[name].side for name in wide.ports]
+        self.assertEqual(sides, ['left'] * 11 + ['bottom'] * 10 + ['right'] * 10 + ['top'] * 10)
+        corner = pins[wide.ports[10]].edge.y()  # last left pin, nearest the bottom-left corner
+        self.assertLessEqual(corner + pins['a'].label_length, chip.boundingRect().height())
+        # Names may grow toward the middle of every side, top and bottom included,
+        # up to the diagonals; pins at a corner keep their 100% length.
+        bottom = [pins[name] for name in wide.ports[11:21]]
+        middle = bottom[len(bottom) // 2]
+        self.assertGreater(middle.label_room, middle.label_length)
+        self.assertLess(bottom[0].label_room, middle.label_room)
+        size = chip.boundingRect().width()
+        for pin in pins.values():  # never past the diagonal toward the next side
+            along = pin.edge.y() if pin.side in {'left', 'right'} else pin.edge.x()
+            self.assertLessEqual(pin.label_room, max(pin.label_length, min(along, size - along) - 24))
+        wide.set_input('a', 1)
+        self.view.set_values(wide.values)
+        self.assertEqual(self.view.output_items['out7'].value, 1)
+
+    def test_package_text_stays_readable_when_zoomed_out(self):
+        from PySide6.QtGui import QImage, QPainter
+        image = QImage(10, 10, QImage.Format.Format_ARGB32)
+        painter = QPainter(image)
+        try:
+            self.assertEqual(_readable_px(painter, 11, PIN_PITCH * .8), 11)  # 100%: natural size
+            painter.scale(.5, .5)
+            self.assertEqual(_readable_px(painter, 11, PIN_PITCH * .8), READABLE_PX / .5)  # same size on screen
+            painter.scale(.2, .2)
+            self.assertEqual(_readable_px(painter, 11, PIN_PITCH * .8), PIN_PITCH * .8)  # never past the pin pitch
+        finally:
+            painter.end()
+
+    def test_bus_lists_its_signals_and_probes_the_one_picked(self):
+        source = ('chip Skip(a, b, c, y) { a, b, c = input; y = output; '
+                  'w1[1] = a ^ b; w2[1] = w1 & c; y = w2 | a | b | c; }')
+        simulation = DigitalSimulation(source)
+        self.view.configure(simulation)
+        if not self.view.expanded:
+            self.view.toggle_hood()
+        buses = [item for item in self.view.bus_items if isinstance(item, _Bus)]
+        self.assertEqual(len(buses), 1)
+        self.assertEqual({source for source, _ in buses[0].bus.members}, {"a", "b", "c"})
+        self.assertEqual(buses[0].label, "3 signals")
+        probed = []
+        self.view.signal_probed.connect(probed.append)
+        menu = self.view.bus_menu(buses[0])
+        choices = [action for action in menu.actions() if action.isEnabled() and action.text()]
+        self.assertEqual(len(choices), 3)
+        choices[0].trigger()
+        self.assertIn(probed[0], {"a", "b", "c"})
+        self.assertIn(probed[0], choices[0].text())
+
+    def open_groups_with(self, *names):
+        """Open the folded name families hiding these blocks, as clicking them would."""
+        for name in names:
+            if name not in self.view.node_items:
+                node = next(node for node, (_, group, _) in self.view.group_items.items() if name in group.members)
+                self.view.toggle_group(node)
+        return [self.view.node_items[name] for name in names]
 
     def test_inputs_toggle_but_outputs_probe_without_changing_inputs(self):
         self.configure()
@@ -133,14 +239,16 @@ class LogicSceneTest(unittest.TestCase):
         back()
         open_chip('OctantCpuRegisterFile')
         step(5)
-        self.assertEqual(self.view.node_items['r3'].value, 0x24)
+        register, = self.open_groups_with('r3')
+        self.assertEqual(register.value, 0x24)
 
         back()
         back()
         open_chip('OctantCpuMemory')
         open_chip('OctantCpuRAM')
         step(6)
-        self.assertEqual(self.view.node_items['word0'].value, 0x24)
+        word, = self.open_groups_with('word0')
+        self.assertEqual(word.value, 0x24)
         self.assertEqual(self.view.node_items['word1'].value, 2)
 
         back()
@@ -228,7 +336,7 @@ class LogicSceneTest(unittest.TestCase):
         self.configure(source, 'de10-lite')
         self.view.toggle_hood()
         chain = ['SW0', 'ooc_sw0_meta', 'ooc_sw0_sync', 'LEDR0']
-        positions = [self.view.node_items[name].pos().x() for name in chain]
+        positions = [item.pos().x() for item in self.open_groups_with(*chain)]
         self.assertEqual(positions, sorted(set(positions)))
         for left, right in zip(chain, chain[1:]):
             self.assertIn((left, right), self.view.edge_items)
@@ -283,8 +391,19 @@ class LogicSceneTest(unittest.TestCase):
         expected = {(source, target) for target, sources in dependencies.items() for source in sources}
         self.assertEqual(len(expected), 2257)
         self.assertTrue(self.view.expanded)
-        self.assertEqual(set(self.view.node_items), set(names))
+        # 451 numbered blocks fold into one family until it is opened.
+        self.assertEqual(set(self.view.node_items), {'n0–n450'})
+        self.open_groups_with(names[0])
+        self.assertEqual(set(self.view.node_items) - {'n0–n450 ▾'}, set(names))
         self.assertEqual(set(self.view.edge_items), expected)
+        # 2257 wires among 451 blocks: too dense to draw, so a block's wires
+        # show while it is hovered and the rest stay hidden.
+        self.assertTrue(self.view.sparse)
+        self.assertFalse(any(item.isVisible() for item in self.view.edge_items.values()))
+        self.view.show_wires_of(names[10])
+        shown = {edge for edge, item in self.view.edge_items.items() if item.isVisible()}
+        self.assertEqual(shown, {edge for edge in expected if names[10] in edge})
+        self.view.show_wires_of(None)
         self.view.fit()
         self.view.zoom(1.15)
         self.assertGreater(self.view.transform().m11(), 0)
@@ -298,7 +417,11 @@ class LogicSceneTest(unittest.TestCase):
         self.view.set_values(values)
         self.assertEqual(output.value, 1)
         inline = BehaviorDiagram(sim)
-        self.assertEqual(set(inline.rects), set(names))
+        self.assertEqual(set(inline.rects), {'n0–n450'})
+        inline.toggle_group(inline.blocks['n0–n450'].group_key)
+        self.assertEqual(set(inline.rects) - {'n0–n450 ▾'}, set(names))
+        self.assertTrue(inline.sparse)
+        self.assertIn('hover a block', inline.heading)
         self.assertEqual(set(inline.paths), expected)
         self.assertTrue(inline.geometry.move_block(names[-1], 20, 40))
         placement = inline.placement()
@@ -411,7 +534,8 @@ class LogicSceneTest(unittest.TestCase):
 
     def test_placements_survive_hood_changes_and_explicit_round_trip_only(self):
         self.configure()
-        end = self.drag(self.view.input_items['a'].sceneBoundingRect().center(), QPointF(40, 20))
+        # The package view moves as one part: drag the chip body.
+        end = self.drag(self.view.chip_item.sceneBoundingRect().center(), QPointF(40, 20))
         self.release(end)
         ports = self.view.geometry.snapshot()
         self.view.toggle_hood()

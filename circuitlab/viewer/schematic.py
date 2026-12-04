@@ -936,6 +936,7 @@ class SchematicView(QGraphicsView):
         marker.setToolTip(f"Drag pin {name}")
         caption.setToolTip(f"Drag label {name}")
         self.anchors.setdefault(net, self.scene_position(pos))
+        return marker, caption
 
     def paint_selection(self, preview=None):
         for item in self.selection_items:
@@ -1181,24 +1182,36 @@ class SchematicView(QGraphicsView):
         header = self.label(part.label, (0, 0), INK, ("hood", name), "left below")
         header.setPos(left + 12, top + 8)
         header.setToolTip(f"Close {part.label}")
-        if body:
-            contents = self._paint_behavior(name)
-            contents_top = max(top + 35, self.offset.y() + local.bottom() + SCALE * .8) if circuit.components else top + 35
-            contents.setPos(left + 12, contents_top)
         pin_names = defaultdict(list)
         for pin, net in part.package_pins:
             pin_names[net].append(pin)
+        pin_column = QRectF()
         for net, pos in layout.boundary.items():
             if net not in circuit.grounds:
                 caption = " / ".join(pin_names[net]) or net
-                self.paint_boundary(net, pos, caption)
+                for item in self.paint_boundary(net, pos, caption):
+                    pin_column = pin_column.united(item.sceneBoundingRect())
+        if body:
+            contents = self._paint_behavior(name)
+            contents_top = max(top + 35, self.offset.y() + local.bottom() + SCALE * .8) if circuit.components else top + 35
+            contents_left = left + 12
+            # The level's pin markers sit in a column at the left edge. Start the
+            # functional diagram beside that column, not underneath it, when
+            # the two would otherwise overlap.
+            span = contents.boundingRect()
+            if (not pin_column.isEmpty() and pin_column.right() + 16 > contents_left
+                    and pin_column.bottom() > contents_top and pin_column.top() < contents_top + span.height()):
+                contents_left = pin_column.right() + 24
+            contents.setPos(contents_left, contents_top)
         area = QRectF(
             left, top, max(header.boundingRect().width() + 24, local.width() + margins * 2),
             local.height() + margins * 2.5,
         )
         if body:
-            area.setWidth(max(area.width(), contents.boundingRect().width() + 24))
+            area.setWidth(max(area.width(), contents.pos().x() - left + contents.boundingRect().width() + 12))
             area.setHeight(max(area.height(), contents.pos().y() - top + contents.boundingRect().height() + 12))
+        if not pin_column.isEmpty():
+            area = area.united(pin_column.adjusted(-10, -6, 10, 10))  # the box holds the pins too
         border = scene.addRect(area, self.pen(QColor("#97aebf")), QBrush(QColor(246, 249, 251, 90)))
         border.setZValue(-2)
         if body and isinstance(contents, BehaviorDiagram):

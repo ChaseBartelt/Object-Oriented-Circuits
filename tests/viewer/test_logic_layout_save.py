@@ -101,7 +101,7 @@ class LogicLayoutSaveTest(unittest.TestCase):
 
     def drag_logic_node(self, name='count', *, expanded=True, delta=QPoint(70, 40)):
         view = self.logic(expanded=expanded)
-        item = view.node_items[name]
+        item = view.chip_item if name == '__chip__' else view.node_items[name]
         before = item.pos()
         self.drag(view, item.sceneBoundingRect().center(), delta)
         self.assertNotEqual(item.pos(), before)
@@ -182,7 +182,7 @@ class LogicLayoutSaveTest(unittest.TestCase):
         self.open()
         view = self.logic()
         ports_before = serialized(view.placement())
-        self.drag_logic_node('enable', expanded=False)
+        self.drag_logic_node('__chip__', expanded=False)  # the package moves as one part
         ports_after = serialized(view.placement())
         self.assertNotEqual(ports_after, ports_before)
         self.drag_logic_node()
@@ -243,12 +243,12 @@ class LogicLayoutSaveTest(unittest.TestCase):
         raw_initial = serialized(self.logic().geometry.snapshot())
         digital.profile.setCurrentIndex(digital.profile.findData('de10-lite'))
         self.app.processEvents()
-        self.drag_logic_node('SW0', expanded=False)
+        self.drag_logic_node('__chip__', expanded=False)
         board_record = serialized(view.geometry.snapshot())
         digital.profile.setCurrentIndex(digital.profile.findData('ooc'))
         self.app.processEvents()
         self.assertEqual(serialized(self.logic().geometry.snapshot()), raw_initial)
-        self.drag_logic_node('SW0', expanded=False, delta=QPoint(-40, 90))
+        self.drag_logic_node('__chip__', expanded=False, delta=QPoint(-40, 90))
         raw_record = serialized(view.geometry.snapshot())
         self.assertTrue(self.window.save())
         self.open()

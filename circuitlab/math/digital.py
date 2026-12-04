@@ -719,6 +719,8 @@ class DigitalSimulation:
         # clock transitions; child-port aliases are not separate external inputs.
         self.inputs = tuple(name for name, direction in top.ports.items() if direction == "input" and name not in self.clocks)
         self.outputs = tuple(name for name, direction in top.ports.items() if direction == "output")
+        # Header order, clocks included: package views number pins from this.
+        self.ports = tuple(top.ports)
         self.signals = {name: width for name, width in widths.items() if name in visible}
         # Use one integer list for all live signals, including hidden wires.
         # All slot arrays follow the same insertion order. Undeclared initial

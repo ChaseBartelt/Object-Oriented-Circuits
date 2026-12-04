@@ -13,9 +13,14 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, Q
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsObject, QStyleOptionGraphicsItem
 
 from circuitlab.layout.logic import LogicGeometry
+from circuitlab.viewer.name_groups import NameGroup, group_rows
 
 
 WIDTH, HEIGHT, COLUMN, ROW = 176, 62, 246, 84
+FAN_IN_LIMIT = 4  # more incoming wires than this meet at one arrow on the block
+GROUP_BLOCKS_OVER = 24  # bigger graphs fold name families (R0–R12, IRQ0_*) into one block
+GROUP_BLOCKS_SHOWN = 40  # past this, consecutive rows bundle into openable sections
+WIRES_SHOWN = 160  # denser graphs draw a block's wires only while it is hovered
 
 
 # Collapse strongly connected dependencies before assigning columns so feedback does not
@@ -84,19 +89,27 @@ class BehaviorBlock:
     caption: str
     detail: str
     states: tuple[str, ...] = ()
+    group_key: str = ""  # set for a folded name family (kind 'group')
+    opened: bool = False  # an opened family keeps a header block to close it
+    member_widths: tuple[int, ...] = ()
 
     @property
     def title(self):
         return self.name.removeprefix('ooc_logic.')
 
     def value(self, values):
-        if any(name not in values for name in self.members):
+        if self.group_key or any(name not in values for name in self.members):
             return None
         if len(self.members) == 1:
             return values[self.members[0]]
         return sum(values[name] << index for index, name in enumerate(self.members))
 
     def value_text(self, values):
+        if self.group_key:
+            levels = [values.get(name) for name in self.members]
+            if self.member_widths and set(self.member_widths) == {1} and None not in levels:
+                return f'{sum(map(bool, levels))} of {len(levels)} high'
+            return f'{len(self.members)} signals'
         value = self.value(values)
         if value is None:
             return '—'
@@ -106,8 +119,59 @@ class BehaviorBlock:
 
 # Group only output bits whose compiled dependencies justify one functional block.
 # Keep every source binding available so grouped shapes still probe the correct signal.
-def behavior_graph(simulation):
-    """Group physical displays and proven output slices; retain dependencies."""
+def behavior_graph(simulation, *, open_groups=frozenset()):
+    """Group physical displays and proven output slices; retain dependencies.
+
+    A graph with more than GROUP_BLOCKS_OVER blocks also folds name families
+    into one 'group' block each, unless their key is in open_groups.
+    """
+    blocks, edges = _behavior_blocks(simulation)
+    if len(blocks) <= GROUP_BLOCKS_OVER:
+        return blocks, edges
+    return fold_name_groups(blocks, edges, open_groups)
+
+
+def fold_name_groups(blocks, edges, open_groups=frozenset()):
+    """Replace name families (and, on huge graphs, sections) with one block each.
+
+    Wires merge onto the group blocks. An opened group keeps a header block to
+    close it and shows its contents, whose own groups stay folded until opened.
+    Ports fold too (r0–r12 outputs): on a big block they are much of the clutter.
+    """
+    rows = group_rows(list(blocks), when_over=0, max_rows=GROUP_BLOCKS_SHOWN)
+    owner, folded = {}, {}
+
+    def add(rows):
+        for row in rows:
+            if not isinstance(row, NameGroup):
+                folded[row] = blocks[row]
+                owner[row] = row
+                continue
+            opened = row.key in open_groups
+            label = row.label + (' ▾' if opened else '')
+            members = [blocks[name] for name in row.members]
+            widths = tuple(member.width for member in members)
+            listed = ', '.join(member.title for member in members[:40]) + ('…' if len(members) > 40 else '')
+            kind = 'section' if row.children else 'family'
+            folded[label] = BehaviorBlock(
+                label, 'group', sum(widths), tuple(signal for member in members for signal in member.members),
+                f'{len(members)} blocks · click to ' + ('close' if opened else 'open'),
+                f'{row.label}: {kind} of {len(members)} blocks\n{listed}', group_key=row.key, opened=opened,
+                member_widths=widths)
+            if opened:
+                add(row.children or row.members)
+            else:
+                owner.update((name, label) for name in row.members)
+
+    add(rows)
+    # Wires inside one closed group stay inside it.
+    merged = tuple(dict.fromkeys((owner[source], owner[target]) for source, target in edges
+                                 if owner[source] != owner[target] or source == target
+                                 and folded[owner[source]].group_key == ''))
+    return folded, merged
+
+
+def _behavior_blocks(simulation):
     sim = simulation
     kinds = getattr(sim, 'signal_kinds', {})
     expressions = getattr(sim, 'signal_expressions', {})
@@ -202,7 +266,22 @@ def behavior_graph(simulation):
     return blocks, edges
 
 
+def too_dense(blocks, edges):
+    """Too many dependencies to draw at once: show each block's only while hovered.
+
+    Sections of a large flat design depend on each other almost all-to-all; a
+    few hundred crossing wires carry no information, and their feedback lanes
+    stack into a wall. Such graphs lay out as a compact grid instead.
+    """
+    return len(edges) > max(WIRES_SHOWN, 4 * len(blocks))
+
+
 def block_positions(blocks, edges, *, width=WIDTH, height=HEIGHT):
+    if too_dense(blocks, edges):
+        # A compact grid, in source order, like a table of contents.
+        columns = max(2, round(math.sqrt(len(blocks) * 1.6)))
+        return {name: QRectF((index % columns) * COLUMN, (index // columns) * ROW, width, height)
+                for index, name in enumerate(blocks)}
     positions = _layers(list(blocks), edges)
     returns = defaultdict(int)
     for source, target in edges:
@@ -217,20 +296,66 @@ def block_positions(blocks, edges, *, width=WIDTH, height=HEIGHT):
             for name, (column, row) in positions.items()}
 
 
+@dataclass(frozen=True)
+class Bus:
+    """One shared trunk under the blocks, carrying column-skipping dependencies.
+
+    Every dependency that skips a column (or returns upstream) from the same
+    source column and in the same direction rides this one line, with a branch
+    down from each source and up into each target column.
+    """
+    y: float
+    left: float
+    right: float
+    members: tuple  # (source, target) block pairs, in edge order
+
+
+@dataclass(frozen=True)
+class FanIn:
+    """Many wires entering one block, merged into a single arrow at `point`."""
+    target: str
+    point: QPointF
+    sources: tuple
+
+
 # Use routing gutters for feedback and long dependencies instead of drawing through
 # the functional block bodies.
 def dependency_paths(rects, edges):
     """Keep feedback in the inter-column gutters, outside component bodies."""
+    return dependency_routes(rects, edges)[0]
+
+
+def fan_ins(rects, edges):
+    """Blocks whose many left-side inputs dependency_routes merges into one arrow."""
+    incoming = defaultdict(list)
+    for source, target in edges:
+        if rects[source].left() != rects[target].left():
+            incoming[target].append(source)
+    return [FanIn(target, QPointF(rects[target].left(), rects[target].center().y()), tuple(sources))
+            for target, sources in incoming.items() if len(sources) > FAN_IN_LIMIT]
+
+
+def dependency_routes(rects, edges):
+    """Edge paths, plus the shared buses that column-skipping edges ride on.
+
+    Long edges used to get one lane each below the blocks; a large chip stacked
+    a hundred parallel lines there. They now share one bus per source column
+    and direction, and buses that do not overlap share a lane, so the floor
+    holds a few labelled trunks instead.
+    """
     incoming = Counter(target for _, target in edges)
+    merged = {fan.target for fan in fan_ins(rects, edges)}
     incoming_index, lanes, paths = defaultdict(int), defaultdict(int), {}
     columns = {x: index for index, x in enumerate(sorted({rect.left() for rect in rects.values()}))}
     floor = max((rect.bottom() for rect in rects.values()), default=0) + 22
-    long_lane = 0
+    members, spans, riders = defaultdict(list), defaultdict(list), []
     for source, target in edges:
         a, b = rects[source], rects[target]
         start = QPointF(a.right(), a.center().y())
         incoming_index[target] += 1
         end_y = b.top() + b.height() * incoming_index[target] / (incoming[target] + 1)
+        if target in merged and a.left() != b.left():
+            end_y = b.center().y()  # one shared arrow instead of a comb of them
         path = QPainterPath(start)
         if a.left() == b.left():
             # Enter from the right too: a feedback return must not pass through
@@ -249,16 +374,38 @@ def dependency_paths(rects, edges):
                 path.lineTo(middle, start.y())
                 path.lineTo(middle, end.y())
             else:
-                # Skipping columns or returning upstream uses an outside lane.
-                lane_y = floor + long_lane * 8
-                long_lane += 1
-                path.lineTo(a.right() + 14, start.y())
-                path.lineTo(a.right() + 14, lane_y)
-                path.lineTo(b.left() - 14, lane_y)
-                path.lineTo(b.left() - 14, end.y())
+                # Skipping columns or returning upstream rides the shared bus of
+                # this source column and direction, below every block. Its lane
+                # is only known once every bus is measured, so finish it below.
+                key = columns[a.left()], b.left() > a.left()
+                out_x, in_x = a.right() + 14, b.left() - 14
+                path.lineTo(out_x, start.y())
+                members[key].append((source, target))
+                spans[key] += [out_x, in_x]
+                riders.append((key, path, out_x, in_x, end))
+                paths[source, target] = path
+                continue
         path.lineTo(end)
         paths[source, target] = path
-    return paths
+    # Pack buses into lanes: each takes the highest lane whose last bus ends
+    # before it starts, so side-by-side buses do not step down the floor.
+    lane_of, lane_ends = {}, []
+    for key in sorted(spans, key=lambda key: (min(spans[key]), max(spans[key]))):
+        left, right = min(spans[key]), max(spans[key])
+        lane = next((index for index, end in enumerate(lane_ends) if end + 10 < left), len(lane_ends))
+        if lane == len(lane_ends):
+            lane_ends.append(right)
+        lane_ends[lane] = right
+        lane_of[key] = lane
+    for key, path, out_x, in_x, end in riders:
+        lane_y = floor + lane_of[key] * 12
+        path.lineTo(out_x, lane_y)
+        path.lineTo(in_x, lane_y)
+        path.lineTo(in_x, end.y())
+        path.lineTo(end)
+    buses = [Bus(floor + lane_of[key] * 12, min(spans[key]), max(spans[key]), tuple(members[key]))
+             for key in members]
+    return paths, buses
 
 
 def arrowhead(path):
@@ -281,10 +428,14 @@ class BehaviorDiagram(QGraphicsObject):
     def __init__(self, simulation, *, dark=False):
         super().__init__()
         self.dark = dark
+        self.simulation = simulation
+        self.open_groups = set()
         self.blocks, self.edges = behavior_graph(simulation)
         self.values = dict(getattr(simulation, 'values', {}))
         self.rects, self.paths, self.wire_bounds, self.arrows = {}, {}, {}, {}
         self.selected = None
+        self.hovered = None
+        self.sparse = False  # too many wires: draw only the hovered/selected block's
         self.press = None
         self.drag_target = None
         self.dragged = False
@@ -295,6 +446,14 @@ class BehaviorDiagram(QGraphicsObject):
         self.heading = 'Functional schematic · arrows show signal dependencies'
         if simulation.clocks:
             self.heading += '\nClock: ' + ', '.join(simulation.clocks) + ' · ↑ marks clocked blocks'
+        self._layout()
+
+    def _layout(self):
+        self.sparse = too_dense(self.blocks, self.edges)
+        self.heading = self.heading.split('\nToo many')[0]
+        if self.sparse:
+            self.heading += (f'\nToo many dependencies to draw at once ({len(self.edges)}): '
+                             'hover a block to show its wires')
         rects = {name: rect.translated(18, 72) for name, rect
                  in block_positions(self.blocks, self.edges).items()}
         paths = dependency_paths(rects, self.edges)
@@ -303,8 +462,16 @@ class BehaviorDiagram(QGraphicsObject):
         self.geometry = LogicGeometry({name: (r.x(), r.y(), r.width(), r.height())
                                        for name, r in rects.items()}, routes)
         self._painted_routes = {}
+        self.paths, self.wire_bounds, self.arrows = {}, {}, {}
         self._bounds = QRectF()
         self._update_geometry()
+
+    def toggle_group(self, key):
+        """Open or close one folded name family and lay the diagram out again."""
+        self.open_groups ^= {key}
+        self.selected = self.hovered = None
+        self.blocks, self.edges = behavior_graph(self.simulation, open_groups=frozenset(self.open_groups))
+        self._layout()
 
     def _update_geometry(self):
         self.prepareGeometryChange()
@@ -356,7 +523,7 @@ class BehaviorDiagram(QGraphicsObject):
             painter.setPen(foreground)
             painter.drawText(heading_area, Qt.TextFlag.TextWordWrap, self.heading)
         for edge, bounds in self.wire_bounds.items():
-            if not bounds.intersects(exposed):
+            if not bounds.intersects(exposed) or not self._wire_shown(edge):
                 continue
             source, _ = edge
             selected = self.selected in edge
@@ -372,19 +539,27 @@ class BehaviorDiagram(QGraphicsObject):
             area = self.rects[name]
             if not area.intersects(exposed):
                 continue
-            painter.setBrush(QColor('#343434' if self.dark else '#f1f1f1'))
-            painter.setPen(QPen(QColor('#278bda' if name == self.selected else '#999999'), 1.8))
+            group = bool(block.group_key)
+            painter.setBrush(QColor(('#263744' if self.dark else '#e3eef6') if group else
+                                    ('#343434' if self.dark else '#f1f1f1')))
+            border = '#278bda' if name == self.selected else '#5f93b8' if group else '#999999'
+            pen = QPen(QColor(border), 1.8, Qt.PenStyle.DashLine if block.opened else Qt.PenStyle.SolidLine)
+            painter.setPen(pen)
             painter.drawRoundedRect(area, 5, 5)
             if not detailed:
                 continue
             painter.setPen(foreground)
-            title = metrics.elidedText(block.title, Qt.TextElideMode.ElideMiddle, WIDTH - 18)
+            label = (('▾ ' if block.opened else '▸ ') + block.title.removesuffix(' ▾')) if group else block.title
+            title = metrics.elidedText(label, Qt.TextElideMode.ElideMiddle, WIDTH - 18)
             painter.drawText(area.adjusted(9, 4, -9, -36), Qt.AlignmentFlag.AlignVCenter, title)
             caption = metrics.elidedText(block.caption, Qt.TextElideMode.ElideRight, WIDTH - 18)
             painter.drawText(area.adjusted(9, 23, -9, -17), Qt.AlignmentFlag.AlignVCenter, caption)
             text = metrics.elidedText(block.value_text(self.values), Qt.TextElideMode.ElideRight, WIDTH - 18)
             painter.setPen(self._color(block))
             painter.drawText(area.adjusted(9, 42, -9, -2), Qt.AlignmentFlag.AlignVCenter, text)
+
+    def _wire_shown(self, edge):
+        return not self.sparse or self.hovered in edge or self.selected in edge
 
     def _hit(self, pos):
         for name, area in self.rects.items():
@@ -393,14 +568,25 @@ class BehaviorDiagram(QGraphicsObject):
         stroker = QPainterPathStroker()
         stroker.setWidth(9)
         for edge, bounds in self.wire_bounds.items():
-            if bounds.contains(pos) and stroker.createStroke(self.paths[edge]).contains(pos):
+            if (self._wire_shown(edge) and bounds.contains(pos)
+                    and stroker.createStroke(self.paths[edge]).contains(pos)):
                 return self.blocks[edge[0]], True
         return None, False
 
     def hoverMoveEvent(self, event):
-        block, _ = self._hit(event.pos())
+        block, wire = self._hit(event.pos())
         self.setToolTip(block.detail if block else self.heading)
+        hovered = block.name if block and not wire else None
+        if self.sparse and hovered != self.hovered and (hovered or not wire):
+            self.hovered = hovered
+            self.update()
         super().hoverMoveEvent(event)
+
+    def hoverLeaveEvent(self, event):
+        if self.hovered is not None:
+            self.hovered = None
+            self.update()
+        super().hoverLeaveEvent(event)
 
     def mousePressEvent(self, event):
         self.press = (event.screenPos(), event.pos(), self.placement())
@@ -436,7 +622,9 @@ class BehaviorDiagram(QGraphicsObject):
                 self.placement_changed.emit(before, after)
         elif self.press is not None and (event.screenPos() - self.press[0]).manhattanLength() <= 8:
             block, wire = self._hit(event.pos())
-            if block:
+            if block and block.group_key and not wire:
+                self.toggle_group(block.group_key)
+            elif block:
                 self.selected = block.name
                 self.update()
                 signal = self.input_toggled if block.kind == 'input' and block.width == 1 and not wire else self.signal_probed

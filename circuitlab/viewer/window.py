@@ -128,7 +128,11 @@ class ViewerWindow(QMainWindow):
         self.update_diagnostics_visibility()
 
     def update_diagnostics_visibility(self, *_):
-        self.issues.setVisible(self.views.currentWidget() is not self.digital)
+        logic = self.views.currentWidget() is self.digital
+        self.issues.setVisible(not logic)
+        # The oscilloscope belongs to electrical circuits; the logic page has its
+        # own Waveforms panel, so the button would only be clutter there.
+        self.scope_toggle.setVisible(not logic)
 
     @property
     def path(self):

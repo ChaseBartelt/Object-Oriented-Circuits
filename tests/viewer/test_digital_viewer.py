@@ -16,7 +16,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from circuitlab.model.graph import CircuitError
-from circuitlab.viewer.digital import HISTORY_POINTS, RUN_WORK_SECONDS, DigitalSimulator, DigitalWaveform
+from circuitlab.viewer.digital import HISTORY_POINTS, RUN_WORK_SECONDS, SLICE_SECONDS, DigitalSimulator, DigitalWaveform
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -69,7 +69,7 @@ class DigitalViewerTest(unittest.TestCase):
         self.assertEqual(self.widget.simulation.values['y'], 0)
         self.assertEqual(self.events[-1]['y'], 0)
         self.assertEqual(self.widget.source, COMBO)
-        self.assertEqual(self.widget.waveform.history[-1][1]['b'], 1)
+        self.assertEqual(self.widget.waveform.value(-1, 'b'), 1)
         self.assertEqual(self.widget.probe.currentText(), 'y')
         self.assertEqual(self.widget.waveform.traces[0], 'y')
         self.assertFalse(self.widget.waveform.clocked)
@@ -163,17 +163,19 @@ class DigitalViewerTest(unittest.TestCase):
         self.assertFalse(view.expanded)
         self.assertEqual(self.widget.source, COUNTER)
 
-    def test_input_and_output_panels_collapse_independently(self):
+    def test_inputs_show_inline_and_outputs_open_as_a_live_drop_down(self):
         self.show_source(COMBO)
         self.assertTrue(self.widget.input_group.isVisible())
+        self.assertFalse(self.widget.output_popup.isVisible())  # outputs start closed
+        self.assertIn('(1)', self.widget.output_toggle.text())
+        self.widget.output_toggle.click()
+        self.assertTrue(self.widget.output_popup.isVisible())
         self.assertTrue(self.widget.output_group.isVisible())
+        self.widget.output_toggle.setChecked(False)
+        self.assertFalse(self.widget.output_popup.isVisible())
         self.widget.input_toggle.click()
         self.assertTrue(self.widget.input_group.isHidden())
         self.assertTrue(self.widget.input_toggle.isVisible())
-        self.assertTrue(self.widget.output_group.isVisible())
-        self.widget.output_toggle.click()
-        self.assertTrue(self.widget.output_group.isHidden())
-        self.assertTrue(self.widget.output_toggle.isVisible())
         self.app.processEvents()
         self.click_diagram_item(self.widget.port_view.input_items['a'])
         self.assertEqual(self.widget.simulation.values['y'], 1)
@@ -185,6 +187,127 @@ class DigitalViewerTest(unittest.TestCase):
         self.assertTrue(self.widget.input_group.isVisible())
         self.assertTrue(self.widget.input_buttons['a'].isChecked())
 
+    def test_many_inputs_wrap_into_rows_without_sideways_scrolling(self):
+        names = [f"in{i}" for i in range(24)]
+        self.show_source(f"chip Many({', '.join(names)}, y) {{ {', '.join(names)}=input; y=output; "
+                         f"y={' | '.join(names)}; }}")
+        widget = self.widget
+        self.app.processEvents()
+        buttons = list(widget.input_buttons.values())
+        rows = {button.y() for button in buttons}
+        columns = {button.x() for button in buttons}
+        self.assertGreater(len(rows), 1)
+        self.assertGreater(len(columns), 1)
+        self.assertEqual(len({button.width() for button in buttons}), 1)  # columns line up
+        right = max(button.geometry().right() for button in buttons)
+        self.assertLessEqual(right, widget.input_scroll.viewport().width())
+        self.assertFalse(widget.input_scroll.horizontalScrollBar().isVisible())
+
+    def test_waveform_panel_opens_on_demand_and_when_probing(self):
+        self.show_source(COUNTER)
+        self.assertTrue(self.widget.wave_panel.isVisible())  # open from the start
+        sizes = self.widget.splitter.sizes()
+        self.assertGreater(sizes[0], sizes[1])  # the schematic keeps the larger share
+        self.widget.wave_toggle.click()
+        self.assertFalse(self.widget.wave_panel.isVisible())
+        self.widget.select_signal('count')
+        self.assertTrue(self.widget.wave_panel.isVisible())
+        self.assertEqual(self.widget.probe.currentText(), 'count')
+        for _ in range(3):
+            self.widget.step()
+        self.widget.waveform.span, self.widget.waveform.back = 2, 0
+        self.widget.fit_button.click()
+        self.assertFalse(self.widget.waveform.zoomed)
+
+    def test_ctrl_click_picks_signals_and_shows_only_those(self):
+        self.show_source(COUNTER)
+        probe, wave = self.widget.probe, self.widget.waveform
+        self.assertEqual(probe.currentText(), 'y')
+        self.assertEqual(set(wave.traces), {'y', 'count', 'a'})  # y and what it depends on
+        for _ in range(3):
+            self.widget.step()
+        first = wave.history[0][0]
+        probe.showPopup()
+        view = probe.view()
+
+        def click(name, modifier=Qt.KeyboardModifier.ControlModifier):
+            rect = view.visualRect(probe.model().index(probe.findText(name), 0))
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, modifier, rect.center())
+
+        click('count')
+        click('y')
+        click('a')
+        click('a')  # a second Ctrl+click drops it again
+        self.assertTrue(view.isVisible())  # the list stays open between picks
+        self.assertEqual(probe.picked, ['count', 'y'])
+        self.assertEqual(wave.traces, ('count', 'y'))  # only the picks, in pick order
+        self.assertEqual(wave.history[0][0], first)  # narrowing kept the recorded history
+        self.assertEqual(probe.summary(), '2 picked: count, y')
+        self.assertFalse(probe.itemIcon(probe.findText('y')).isNull())
+        self.assertTrue(probe.itemIcon(probe.findText('a')).isNull())
+        self.assertIn('a', wave.recorded)  # still recorded while more picks may follow
+        probe.hidePopup()
+        self.assertEqual(wave.recorded, wave.traces)  # closing the list stops recording the rest
+        self.assertFalse(probe.grab().isNull())
+
+        # Ctrl+click in the schematic adds to the picks; editing the design keeps them.
+        with patch('circuitlab.viewer.digital.QGuiApplication.keyboardModifiers',
+                   return_value=Qt.KeyboardModifier.ControlModifier):
+            self.widget.select_signal('a')
+        self.assertEqual(wave.traces, ('count', 'y', 'a'))
+        self.widget.set_source(COUNTER)
+        self.assertEqual(self.widget.waveform.traces, ('count', 'y', 'a'))
+
+        # A plain click traces one signal with its dependencies again. (The
+        # simulated Ctrl+clicks above leave Qt's modifier state at Ctrl.)
+        with patch('circuitlab.viewer.digital.QGuiApplication.keyboardModifiers',
+                   return_value=Qt.KeyboardModifier.NoModifier):
+            self.widget.select_signal('y')
+        self.assertEqual(probe.picked, [])
+        self.assertEqual(set(wave.traces), {'y', 'count', 'a'})
+        self.assertTrue(probe.itemIcon(probe.findText('count')).isNull())
+        probe.toggle_pick('count')
+        probe.showPopup()
+        click('count', Qt.KeyboardModifier.NoModifier)
+        self.assertFalse(view.isVisible())
+        self.assertEqual(probe.picked, [])
+        self.assertEqual(set(wave.traces), {'count', 'a'})
+
+    def test_big_probes_trace_only_the_nearest_rows_and_say_so(self):
+        with patch('circuitlab.viewer.digital.MAX_TRACED_ROWS', 2):
+            self.show_source(COUNTER)
+            self.assertEqual(self.widget.waveform.traces, ('y', 'count'))  # nearest first
+            self.assertTrue(self.widget.trace_note.isVisible())
+            self.assertIn('2 of 3 signals', self.widget.trace_note.text())
+            self.widget.probe.probe_one('a')
+            self.assertFalse(self.widget.trace_note.isVisible())
+
+    def test_hover_reuses_the_drawn_rows_and_new_samples_redraw_them(self):
+        wave = DigitalWaveform()
+        wave.configure(('bus', 'bit'), {'bus': 8, 'bit': 1})
+        wave.resize(800, 300)
+        wave.show()
+        QTest.qWaitForWindowExposed(wave)
+        for cycle in range(200):
+            wave.sample(cycle, {'bus': cycle % 256, 'bit': cycle // 10 % 2})
+        wave.refresh()
+        wave.repaint()
+        left = wave._plot_x()[0]
+        with patch.object(DigitalWaveform, '_paint_row', autospec=True,
+                          side_effect=DigitalWaveform._paint_row) as drawn:
+            for x in range(0, 300, 30):
+                QTest.mouseMove(wave, QPoint(left + x, 40))
+                wave.repaint()
+            self.assertEqual(drawn.call_count, 0)  # hover only redraws the cursor and tags
+            wave.sample(200, {'bus': 7, 'bit': 1})
+            wave.repaint()
+            self.assertEqual(drawn.call_count, 0)  # new samples wait for refresh()
+            wave.refresh()
+            wave.repaint()
+            self.assertEqual(drawn.call_count, 2)
+        self.assertEqual(wave._view.end, 200)
+        wave.close()
+
     def test_waveform_keeps_plateau_endpoints_and_each_transition(self):
         wave = DigitalWaveform()
         wave.configure(('out',), {'out': 1})
@@ -195,7 +318,7 @@ class DigitalViewerTest(unittest.TestCase):
         for cycle in range(1001, 2001):
             wave.sample(cycle, {'out': 1})
         self.assertEqual([point[0] for point in wave.history], [0, 999, 1000, 2000])
-        self.assertEqual([point[1]['out'] for point in wave.history], [0, 0, 1, 1])
+        self.assertEqual(wave.values_of('out'), [0, 0, 1, 1])
         wave.close()
 
     def test_waveform_zoom_follows_live_data_pans_and_fits(self):
@@ -234,6 +357,66 @@ class DigitalViewerTest(unittest.TestCase):
         self.assertEqual(wave.window(), (0, 1001))
         wave.close()
 
+    def test_dragging_a_row_divider_resizes_that_row_and_double_click_resets_it(self):
+        wave = DigitalWaveform()
+        wave.configure(('bus', 'bit'), {'bus': 8, 'bit': 1})
+        wave.resize(1000, 400)
+        wave.show()  # mouse moves only reach a shown widget
+        QTest.qWaitForWindowExposed(wave)
+        for cycle in range(100):
+            wave.sample(cycle, {'bus': cycle % 256, 'bit': cycle // 10 % 2})
+        bus_pitch, bit_pitch = wave.tops[1] - wave.tops[0], wave.tops[2] - wave.tops[1]
+        divider = wave.tops[1] - 12  # the line under the bus row
+        x = wave._plot_x()[0] + 100
+        self.assertIsNone(wave._divider_at(wave.tops[0] + 30))  # inside the row: no grip
+        QTest.mouseMove(wave, QPoint(x, divider))
+        self.assertEqual(wave._grip_row, 0)
+        self.assertEqual(wave.cursor().shape(), Qt.CursorShape.SizeVerCursor)
+
+        QTest.mousePress(wave, Qt.MouseButton.LeftButton, pos=QPoint(x, divider))
+        QTest.mouseMove(wave, QPoint(x, divider + 150))
+        QTest.mouseRelease(wave, Qt.MouseButton.LeftButton, pos=QPoint(x, divider + 150))
+        self.assertEqual(wave.tops[1] - wave.tops[0], bus_pitch + 150)
+        self.assertEqual(wave.tops[2] - wave.tops[1], bit_pitch)  # other rows keep their size
+        self.assertGreaterEqual(wave.minimumHeight(), wave.tops[-1])
+        self.assertFalse(wave.zoomed)  # a divider drag never pans or zooms
+        self.assertFalse(wave.grab().isNull())
+
+        wave.resize_row('bus', 1)  # far too small: the bus keeps room for its labels
+        self.assertGreaterEqual(wave.tops[1] - wave.tops[0], 70)
+        wave.resize_row('bus', 10_000)
+        self.assertLessEqual(wave.tops[1] - wave.tops[0], 600)
+        # Sizes are kept by name, so a new probe with the same row keeps it.
+        wave.configure(('bit', 'bus'), {'bus': 8, 'bit': 1})
+        self.assertEqual(wave.tops[2] - wave.tops[1], 600)
+
+        QTest.mouseDClick(wave, Qt.MouseButton.LeftButton, pos=QPoint(x, wave.tops[2] - 12))
+        self.assertEqual(wave.tops[2] - wave.tops[1], bus_pitch)
+        self.assertNotIn('bus', wave.heights)
+        wave.close()
+
+    def test_smooth_bus_line_joins_held_values_and_steps_restores_the_staircase(self):
+        import numpy as np
+        # A held-value staircase: each value is recorded at the start and end of
+        # its plateau, 10 px apart. The smooth line keeps one point per value,
+        # at the middle of its plateau; the first value holds from its first
+        # sample and the latest holds to the edge.
+        xs = np.array([0, 9.9, 10, 19.9, 20, 29.9], dtype=float)
+        ys = np.array([50, 50, 40, 40, 30, 30], dtype=float)
+        line = DigitalWaveform._smooth_line(xs, ys, 100)
+        points = [(round(line.at(i).x(), 2), line.at(i).y()) for i in range(line.size())]
+        self.assertEqual(points, [(0.0, 50.0), (5.0, 50.0), (15.0, 40.0), (24.95, 30.0), (100, 30.0)])
+        # A fast bus that swings inside one pixel keeps its full swing.
+        spike = DigitalWaveform._smooth_line(np.array([5.1, 5.4, 5.7, 30.0]),
+                                             np.array([10.0, 60.0, 10.0, 10.0]), 40)
+        heights = [spike.at(i).y() for i in range(spike.size())]
+        self.assertIn(60.0, heights)
+        self.assertIn(10.0, heights)
+        self.show_source(COUNTER)
+        self.assertFalse(self.widget.waveform.steps)
+        self.widget.steps_button.click()
+        self.assertTrue(self.widget.waveform.steps)
+
     def test_trace_pixels_keep_a_spike_inside_one_column(self):
         import numpy as np
         # Three samples share column 0 and briefly reach row 2; the trace then
@@ -246,7 +429,7 @@ class DigitalViewerTest(unittest.TestCase):
         held = DigitalWaveform._trace_mask(np.array([4]), np.array([3]), 9, 8, 12)
         self.assertTrue(held[9, :4].all() and held[3:10, 4].all() and held[3, 5:8].all())
 
-    def test_many_pins_scroll_and_collapse_without_resetting(self):
+    def test_many_outputs_scroll_filter_and_inputs_collapse_without_resetting(self):
         pins = [f"out{i}" for i in range(85)]
         source = (
             f"chip Probes(clk, enable, {', '.join(pins)}) {{ "
@@ -257,6 +440,8 @@ class DigitalViewerTest(unittest.TestCase):
         self.show_source(source)
         widget = self.widget
         sim = widget.simulation
+        widget.output_toggle.click()
+        self.app.processEvents()
         scroll = widget.output_scroll.verticalScrollBar()
         self.assertGreater(scroll.maximum(), 0)
         scroll.setValue(scroll.maximum())
@@ -265,18 +450,22 @@ class DigitalViewerTest(unittest.TestCase):
         self.app.processEvents()
         row = last.mapTo(viewport, last.rect().center()).y()
         self.assertTrue(0 <= row < viewport.height())
+        widget.output_popup.filter.setText("out8")  # out8 and out80..out84
+        self.assertEqual(sum(label.isVisible() for label in widget.output_labels.values()), 6)
+        widget.output_popup.filter.clear()
+        self.assertTrue(all(label.isVisibleTo(widget.output_group) for label in widget.output_labels.values()))
+        widget.output_toggle.setChecked(False)
         widget.input_buttons['enable'].click()
-        widget.input_toggle.click()
         open_height = widget.port_view.height()
-        widget.ports_toggle.click()
+        widget.input_toggle.click()
         self.app.processEvents()
-        self.assertTrue(widget.ports_panel.isHidden())
+        self.assertTrue(widget.input_scroll.isHidden())
         self.assertGreater(widget.port_view.height(), open_height)
         widget.step_button.click()
-        widget.ports_toggle.click()
+        widget.input_toggle.click()
         self.app.processEvents()
         self.assertIs(widget.simulation, sim)
-        self.assertTrue(widget.input_group.isHidden())
+        self.assertTrue(widget.input_group.isVisible())
         self.assertIn("0x1", last.text())
 
     def test_board_profile_exposes_all_ten_switches_with_two_edge_latency(self):
@@ -294,7 +483,7 @@ class DigitalViewerTest(unittest.TestCase):
         QTest.mouseClick(self.widget.step_button, Qt.MouseButton.LeftButton)
         self.assertEqual(self.widget.simulation.values['LEDR5'], 1)
         self.assertEqual(self.widget.simulation.cycles, 2)
-        self.assertEqual([sample[1]['LEDR5'] for sample in self.widget.waveform.history], [0, 0, 0, 1])
+        self.assertEqual(self.widget.waveform.values_of('LEDR5'), [0, 0, 0, 1])
         self.assertEqual(self.widget.simulation.frequency, 50_000_000)
         self.assertAlmostEqual(self.widget.simulation.cycles / self.widget.simulation.frequency, 40e-9)
         self.assertTrue(self.widget.status.isHidden())
@@ -475,7 +664,9 @@ class DigitalViewerTest(unittest.TestCase):
                 advance.assert_called_once()
                 args, kwargs = advance.call_args
                 self.assertEqual(args[0], 2)
-                self.assertAlmostEqual(kwargs['deadline'], base + .25 + RUN_WORK_SECONDS)
+                # Work runs in short slices so clicks and hovers get through between them.
+                self.assertAlmostEqual(kwargs['deadline'], base + .25 + SLICE_SECONDS)
+                self.assertLess(SLICE_SECONDS, RUN_WORK_SECONDS)
             self.assertEqual(self.widget.simulation.cycles, 0)
             self.assertFalse(self.widget.pace_label.isHidden())
             self.assertEqual(self.widget.pace_label.text(), 'Behind target')

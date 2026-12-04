@@ -8,7 +8,9 @@ entity seed3_fpga_control is
         -- KEY1 held this long with SW9 up (muted) sends the Daisy into its USB
         -- DFU bootloader. 150,000,000 cycles = 3 s at 50 MHz.
         BOOT_HOLD_CYCLES : positive := 150000000;
-        DEBOUNCE_CYCLES : positive := 500000 -- 10 ms; override only in focused simulations.
+        DEBOUNCE_CYCLES : positive := 500000; -- 10 ms; override only in focused simulations.
+        ENABLE_FM : boolean := false;
+        FM_DEPTH_HZ : natural range 0 to 2000 := 100
     );
     port (
         MAX10_CLK1_50 : in std_logic;
@@ -145,6 +147,7 @@ begin
 
     audio_reset <= controller_reset or not audio_framed;
     oscillator : entity work.audio_dds
+        generic map (ENABLE_FM => ENABLE_FM, FM_DEPTH_HZ => FM_DEPTH_HZ)
         port map (clk => MAX10_CLK1_50, reset => audio_reset, frame_tick => audio_tick,
                   enabled => audio_enabled, gate => audio_gate, frequency => audio_frequency,
                   shape => audio_shape, level => audio_level, left_sample => audio_left,

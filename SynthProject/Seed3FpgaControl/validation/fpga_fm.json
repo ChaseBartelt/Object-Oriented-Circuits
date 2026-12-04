@@ -1,0 +1,110 @@
+{
+  "verified_utc": "2026-12-04T20:54:08.328356+00:00",
+  "hardware_tested": false,
+  "device": "10M50DAF484C7G",
+  "clock_hz": 50000000,
+  "SHA256": {
+    "Seed3FpgaFM.sof": "21779e6cf87ed44428f0de6cbdd4e3615c202fb4df99417cbb0addaf50b06af2",
+    "Seed3FpgaFM.pof": "1bbb088046f5e03380a34da5837949c76cd477c77828f3bfad800ff86729eb14",
+    "Seed3FpgaFM.qsf": "76162cdc1f2df3ac0e11f43c07822449140897391aa68c284ac6aabd70f92e56"
+  },
+  "bytes": {
+    "Seed3FpgaFM.sof": 3216579,
+    "Seed3FpgaFM.pof": 1450252
+  },
+  "rtl_SHA256": {
+    "rtl\\audio_dds.vhd": "b5f8715f7c44a17629b67cf1fc02f41bb721442b8bba4e66fdb9af8c418ff542",
+    "rtl\\audio_serializer.vhd": "bd03f0dbb321bb8bbf1f164e5d2dd410cdb7f97541c4d4fb045df716beac2047",
+    "rtl\\audio_waveforms.vhd": "e1e57c60a415ace7c6e140b7cee612f9f29325c6595b1f48138fed64c16c2be0",
+    "rtl\\control_protocol.vhd": "a27a7fa7e328017d0765edde84fb2ad1dcd80dd1b23ee1291a8c4c4c16434a3a",
+    "rtl\\debounce.vhd": "f94b7f49d35d4dbcbf63e6a6b147aeb890782cf64883042e4c0f8441f8105d84",
+    "rtl\\midi_note_input.vhd": "48ee6874df38d368535a7f72eb6b222853a3209ed9ec3461fa375709a2d0ce8f",
+    "rtl\\packet_receiver.vhd": "35b8ed30349022714bd12fce065c079435345fa4e87bd7b11f89c927577ae8b9",
+    "rtl\\seed3_controller.vhd": "bf677da5618428cb480c2fc63bf1d2fcbaa9698e0f07c315417d37dd8bbee97a",
+    "rtl\\seed3_fpga_control.vhd": "65a6a4b3efcddf1d50f0e469658f603561b0022a2ec0173f775952d3532ae171",
+    "rtl\\uart_8n1.vhd": "62313a126aeffcae1370fce8c0deac9cbfa543a543c3cded41c300114e4031db"
+  },
+  "testbenches": [
+    "tb_seed3_controller",
+    "tb_uart_and_inputs",
+    "tb_seed3_startup",
+    "tb_midi_input",
+    "tb_midi_controller",
+    "tb_midi_top",
+    "tb_bootloader_controller",
+    "tb_bootloader_top",
+    "tb_bootloader_chord",
+    "tb_audio_serializer",
+    "tb_audio_dds",
+    "tb_audio_path",
+    "tb_audio_fm",
+    "tb_audio_path[FM]"
+  ],
+  "tests_passed": 14,
+  "framing_cases": 120,
+  "features": [
+    "FPGA_DDS",
+    "24bit_MSB_justified_stereo",
+    "MIDI",
+    "UART_ACK_CRC",
+    "KEY0_KEY1_hold_DFU",
+    "KEY1_muted_hold_DFU",
+    "debounced_chord_release",
+    "linear_through_zero_FM"
+  ],
+  "timing_ns": {
+    "worst_setup_slack": 1.484,
+    "worst_hold_slack": 0.14,
+    "actual_max_input_pad_data_delay": 6.476,
+    "actual_tx_clock_and_data_arrival": 10.029,
+    "input_pad_reserve": 8,
+    "synchronizer_event_max": 80,
+    "output_pad_reserve": 20,
+    "board_wire_skew_reserve": 20,
+    "receiver_setup_reserve": 20,
+    "nominal_half_cycle": 162.76041666666666,
+    "max_3200kHz_half_cycle": 156.25,
+    "conservative_margin_3200kHz": 8.25,
+    "fs_lag_bound": 30,
+    "scope": "Measured pad paths plus bounded event-latency/wiring budget; not a synchronous BCLK-to-50MHz STA relationship or hardware measurement."
+  },
+  "assigned_pins": {
+    "AUDIO_BCLK": "W9",
+    "AUDIO_FS": "V8",
+    "AUDIO_TX": "W8",
+    "AUDIO_RX": "V7",
+    "AUDIO_MCLK": "W7"
+  },
+  "resources": {
+    "logic_elements": 8275,
+    "registers": 1321,
+    "multiplier_9bit_elements": 29
+  },
+  "quartus_warnings": [
+    "Warning (10036): Verilog HDL or VHDL warning at seed3_fpga_control.vhd(58): object \"adc_left\" assigned a value but never read File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 58",
+    "Warning (10036): Verilog HDL or VHDL warning at seed3_fpga_control.vhd(58): object \"adc_right\" assigned a value but never read File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 58",
+    "Warning (10036): Verilog HDL or VHDL warning at audio_serializer.vhd(24): object \"mclk_sync\" assigned a value but never read File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/audio_serializer.vhd Line: 24",
+    "Warning (13024): Output pins are stuck at VCC or GND",
+    "    Warning (13410): Pin \"HEX2[6]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 31",
+    "    Warning (13410): Pin \"HEX3[0]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 31",
+    "    Warning (13410): Pin \"HEX3[6]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 31",
+    "    Warning (13410): Pin \"HEX3[7]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 31",
+    "    Warning (13410): Pin \"HEX4[1]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 31",
+    "    Warning (13410): Pin \"HEX4[2]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 31",
+    "    Warning (13410): Pin \"HEX4[3]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 31",
+    "    Warning (13410): Pin \"HEX4[7]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 31",
+    "    Warning (13410): Pin \"HEX5[0]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 31",
+    "    Warning (13410): Pin \"HEX5[5]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 31",
+    "    Warning (13410): Pin \"HEX5[7]\" is stuck at VCC File: C:/Users/barteltc/Documents/Codex/Object-Oriented-Circuits/SynthProject/Seed3FpgaControl/fpga/rtl/seed3_fpga_control.vhd Line: 31",
+    "Warning (292013): Feature LogicLock is only available with a valid subscription license. You can purchase a software subscription to gain full access to this feature.",
+    "Warning (169177): 19 pins must meet Intel FPGA requirements for 3.3-, 3.0-, and 2.5-V interfaces. For more information, refer to AN 447: Interfacing MAX 10 Devices with 3.3/3.0/2.5-V LVTTL/LVCMOS I/O Systems."
+  ],
+  "daisy_validation": "validation/daisy_bridge.json",
+  "fm": {
+    "depth_hz": 100,
+    "modulator_ratio": 0.25,
+    "modulator_waveform": "sine",
+    "right_deviation_scale": 2,
+    "preset": "fixed at build time"
+  }
+}

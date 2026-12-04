@@ -1,0 +1,5 @@
+# Reuse the verified board pins, audio interface and timing constraints.
+source Seed3FpgaControl.qsf
+set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output_files/fm
+set_parameter -entity seed3_fpga_control -name ENABLE_FM true
+set_parameter -entity seed3_fpga_control -name FM_DEPTH_HZ 100

@@ -1,6 +1,7 @@
 """Record a completed audio FPGA build; fail on stale/unsafe timing or tests."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
@@ -14,7 +15,8 @@ BENCHES = [
     "tb_seed3_controller", "tb_uart_and_inputs", "tb_seed3_startup",
     "tb_midi_input", "tb_midi_controller", "tb_midi_top",
     "tb_bootloader_controller", "tb_bootloader_top", "tb_bootloader_chord",
-    "tb_audio_serializer", "tb_audio_dds", "tb_audio_path",
+    "tb_audio_serializer", "tb_audio_dds", "tb_audio_path", "tb_audio_fm",
+    "tb_audio_path[FM]",
 ]
 
 
@@ -31,19 +33,24 @@ def sha(path: Path) -> str:
 
 
 def main() -> None:
-    log = read(HERE / "build/simulation.log")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fm", action="store_true", help="Validate the separate FM build")
+    args = parser.parse_args()
+    revision = "Seed3FpgaFM" if args.fm else "Seed3FpgaControl"
+    output = OUTPUT / "fm" if args.fm else OUTPUT
+    log = read(HERE / ("build/fm_regression.log" if args.fm else "build/simulation.log"))
     if log.count("PASS:") != len(BENCHES) or "assertion failure" in log or "ghdl:error" in log:
-        raise SystemExit("A complete clean 12-bench simulation pass is required.")
-    flow = read(HERE / "build/quartus.log")
+        raise SystemExit(f"A complete clean {len(BENCHES)}-bench simulation pass is required.")
+    flow = read(HERE / ("build/fm_compile.log" if args.fm else "build/quartus.log"))
     if "Full Compilation was successful. 0 errors" not in flow:
         raise SystemExit("A successful full Quartus compile is required.")
-    sta = read(OUTPUT / "Seed3FpgaControl.sta.summary")
+    sta = read(output / f"{revision}.sta.summary")
     slacks = numbers(r"Slack\s*:\s*(-?[\d.]+)", sta)
     if not slacks or min(slacks) < 0:
         raise SystemExit("Internal setup/hold/recovery/removal/pulse-width timing failed.")
-    ingress = read(OUTPUT / "audio_input_paths.rpt")
-    egress = read(OUTPUT / "audio_tx_path.rpt")
-    hold = read(OUTPUT / "audio_tx_hold.rpt")
+    ingress = read(output / "audio_input_paths.rpt")
+    egress = read(output / "audio_tx_path.rpt")
+    hold = read(output / "audio_tx_hold.rpt")
     for report in (ingress, egress, hold):
         if "(0 violated)" not in report:
             raise SystemExit("An explicit audio input/output timing path is missing or violated.")
@@ -56,13 +63,17 @@ def main() -> None:
     for port in ("AUDIO_BCLK", "AUDIO_FS", "AUDIO_RX", "AUDIO_MCLK"):
         if f"; {port}" not in ingress and not re.search(rf";\s*{port}\s*;", ingress):
             raise SystemExit(f"Missing {port} physical timing path.")
-    fit = read(OUTPUT / "Seed3FpgaControl.fit.summary")
-    pins = read(OUTPUT / "Seed3FpgaControl.pin")
+    if args.fm:
+        fm_path = read(output / "fm_delta_path.rpt")
+        if "fm_delta" not in fm_path or "(0 violated)" not in fm_path:
+            raise SystemExit("Fitted FM modulation logic is absent or violates timing.")
+    fit = read(output / f"{revision}.fit.summary")
+    pins = read(output / f"{revision}.pin")
     expected_pins = {"AUDIO_BCLK": "W9", "AUDIO_FS": "V8", "AUDIO_TX": "W8", "AUDIO_RX": "V7", "AUDIO_MCLK": "W7"}
     for name, pin in expected_pins.items():
         if not re.search(rf"^{name}\s*:\s*{pin}\s*:", pins, re.M):
             raise SystemExit(f"Fitted pin {name} does not match {pin}.")
-    files = {name: OUTPUT / name for name in ("Seed3FpgaControl.sof", "Seed3FpgaControl.pof")}
+    files = {f"{revision}.{suffix}": output / f"{revision}.{suffix}" for suffix in ("sof", "pof")}
     if any(not path.is_file() or path.stat().st_size < 100000 for path in files.values()):
         raise SystemExit("Both actual SOF and POF programming images are required.")
     rtl_files = sorted((HERE / "rtl").glob("*.vhd"))
@@ -104,7 +115,12 @@ def main() -> None:
         "quartus_warnings": re.findall(r"^.*Warning \(\d+\):.*$", flow, re.M),
         "daisy_validation": "validation/daisy_bridge.json",
     }
-    destination = PROJECT / "validation/fpga_audio.json"
+    if args.fm:
+        result["features"].append("linear_through_zero_FM")
+        result["fm"] = {"depth_hz": 100, "modulator_ratio": 0.25, "modulator_waveform": "sine",
+                        "right_deviation_scale": 2, "preset": "fixed at build time"}
+        result["SHA256"][f"{revision}.qsf"] = sha(HERE / f"{revision}.qsf")
+    destination = PROJECT / ("validation/fpga_fm.json" if args.fm else "validation/fpga_audio.json")
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(f"Validated {len(BENCHES)} benches, fitted pad timing and SOF/POF: {destination}")
