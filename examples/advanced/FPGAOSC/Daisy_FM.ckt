@@ -1,0 +1,38 @@
+// Daisy audio build: SW0 enables FM; SW9 mutes; KEY0 resets.
+// Requires the existing Daisy PCM bridge firmware and its SAI/UART wiring.
+include("SineWave.ckt");
+include("Modulation.ckt");
+
+// SAMPLE_TICK is one 50 MHz cycle at each received Daisy left-frame boundary.
+// FrequencyStep48k is generated for the nominal 48,000 frames/s, not a timer.
+include("FrequencyStep48k.ckt");
+
+chip FrameFmOscillator(CLK, RESET, SAMPLE_TICK, FM_ON, SAMPLE) {
+    CLK, RESET, SAMPLE_TICK, FM_ON = input;
+    SAMPLE[16] = output;
+    carrier_phase[32] = 0;
+    modulator_phase[32] = 0;
+    modulator[16], frequency_hz[16] = wire;
+    carrier_step[32], modulator_step[32] = wire;
+    const CARRIER_HZ[16] = 440;
+    const MODULATOR_HZ[16] = 110;
+    depth[8] = FM_ON ? 100 : 0;
+    SineWave(modulator_phase, modulator);
+    FMFrequency(CARRIER_HZ, modulator, depth, frequency_hz);
+    FrequencyStep48k(frequency_hz, carrier_step);
+    FrequencyStep48k(MODULATOR_HZ, modulator_step);
+    clock(CLK, 50MHz) {
+        if (RESET) { carrier_phase = 0; modulator_phase = 0; }
+        else if (SAMPLE_TICK) {
+            carrier_phase += carrier_step;
+            modulator_phase += modulator_step;
+        }
+    }
+    SineWave(carrier_phase, SAMPLE);
+}
+
+main {
+    CLK, RESET, SAMPLE_TICK, FM_ON = input;
+    SAMPLE[16] = output;
+    FrameFmOscillator(CLK, RESET, SAMPLE_TICK, FM_ON, SAMPLE);
+}

@@ -158,7 +158,7 @@ class FpgaPerformanceTest(unittest.TestCase):
         self.assertEqual(self.report()["paths"], [])
 
     def test_command_uses_separate_arguments_and_cannot_program_or_change_constraints(self):
-        before = fpga._input_hashes(self.project.directory)
+        before = fpga._input_hashes(self.project.directory, self.project.top)
         argv = performance.report_command(self.project, Path(self.temp.name) / "Quartus tools")
         self.assertEqual(argv[1], "-t")
         self.assertEqual(Path(argv[0]).name, "quartus_sta.exe")
@@ -167,8 +167,27 @@ class FpgaPerformanceTest(unittest.TestCase):
         self.assertIn("get_available_operating_conditions", script)
         self.assertIn("get_timing_paths -setup", script)
         self.assertNotIn("quartus_pgm", script)
-        self.assertEqual(before, fpga._input_hashes(self.project.directory))
+        self.assertEqual(before, fpga._input_hashes(self.project.directory, self.project.top))
         self.assertFalse((self.project.directory / "ooc-verified.json").exists())
+
+    def test_measurements_and_sta_script_use_the_actual_chip_name(self):
+        self.project = fpga.prepare_project(SOURCE.replace("HYBRID01", "AudioOscillator"), self.temp.name)
+        out = self.project.directory/"build/output_files"
+        out.mkdir()
+        for fixture in FIXTURES.iterdir():
+            if fixture.suffix in (".summary", ".rpt"):
+                (out/fixture.name.replace("HYBRID01", self.project.top)).write_bytes(fixture.read_bytes())
+        result = self.report(verified=True)
+        self.assertEqual(result["top"], "AudioOscillator")
+        self.assertEqual(result["resources"]["logic_elements"]["used"], 111)
+        self.assertEqual(result["metrics"]["fmax_mhz"], 188.89)
+        self.assertTrue(result["verified"])
+        argv = performance.report_command(self.project, self.temp.name)
+        script = Path(argv[-1]).read_text()
+        self.assertIn("project_open AudioOscillator", script)
+        self.assertNotIn("HYBRID01", script)
+        wrong = fpga.FpgaProject(self.project.directory, self.project.source_sha256, "DifferentChip")
+        self.assertFalse(performance.read_report(wrong, verified=True)["verified"])
 
 
 if __name__ == "__main__":

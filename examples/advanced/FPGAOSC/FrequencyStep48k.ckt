@@ -1,0 +1,29 @@
+// Nominal48kHz DDS phase step, rounded to the nearest phase LSB.
+chip FrequencyStep48k(frequency_hz, phase_step) {
+    frequency_hz[16] = input; phase_step[32] = output;
+    bounded[16] = frequency_hz > 20000 ? 20000 : frequency_hz;
+    const ZERO48[48] = 0;
+    wide[48] = ZERO48 + bounded;
+    sum0[48] = (wide << 0);
+    sum1[48] = sum0 + (wide << 1);
+    sum2[48] = sum1 + (wide << 2);
+    sum3[48] = sum2 + (wide << 3);
+    sum4[48] = sum3 + (wide << 4);
+    sum5[48] = sum4 + (wide << 5);
+    sum6[48] = sum5 + (wide << 10);
+    sum7[48] = sum6 + (wide << 11);
+    sum8[48] = sum7 + (wide << 12);
+    sum9[48] = sum8 + (wide << 13);
+    sum10[48] = sum9 + (wide << 14);
+    sum11[48] = sum10 + (wide << 17);
+    sum12[48] = sum11 + (wide << 18);
+    sum13[48] = sum12 + (wide << 23);
+    sum14[48] = sum13 + (wide << 24);
+    sum15[48] = sum14 + (wide << 26);
+    sum16[48] = sum15 + (wide << 27);
+    sum17[48] = sum16 + (wide << 28);
+    sum18[48] = sum17 + (wide << 30);
+    sum19[48] = sum18 + (wide << 32);
+    rounded[48] = sum19 + 32768;
+    phase_step = rounded[47:16];
+}

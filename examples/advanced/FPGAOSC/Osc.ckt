@@ -1,0 +1,269 @@
+include("Waveforms.ckt");
+
+// Oscillator building blocks whose settings are live inputs.
+// Include this file, then use Osc for a whole oscillator or the parts on their own.
+//
+//   OscTick48k  one-clock pulse, exactly 48,000 per second on average, from the 50 MHz clock
+//   OscHz48k    whole Hz (0..24000) -> phase step per 48 kHz tick
+//   OscNote48k  MIDI note number (0..127, 69 = A4 = 440 Hz) -> phase step
+//   OscFM48k    swings a step up and down with a modulator sample (linear FM)
+//   OscPhase    phase that advances by step on each tick; sync restarts it, wrap marks each cycle
+//   OscShape    waveform chosen at runtime, with pulse width
+//   OscLevel    volume around the 32768 midpoint
+//   Osc         OscPhase + OscShape + OscLevel in one call
+//
+// phase[32] is one cycle across 0..4294967295. Samples are unsigned 16-bit,
+// centered at 32768, the same as Waveforms.ckt.
+
+chip OscTick48k(clk, reset, tick) {
+    clk, reset = input;
+    tick = output;
+    count[26] = 0;
+    pulse[1] = 0;
+    // Add 48,000 each clock and tick whenever 50,000,000 is passed. Ticks are
+    // 1041 or 1042 clocks apart and average exactly 48,000 per second.
+    clock(clk, 50MHz) {
+        if (reset) { count = 0; pulse = 0; }
+        else if (count >= 49952000) { count = count - 49952000; pulse = 1; }
+        else { count += 48000; pulse = 0; }
+    }
+    tick = pulse;
+}
+
+// step = hz * 2^32 / 48000, rounded. 2^48 / 48000 = 5864062014.8.
+chip OscHz48k(hz, step) {
+    hz[16] = input;
+    step[32] = output;
+    bounded[16] = hz > 24000 ? 24000 : hz;
+    step = (bounded * 5864062015 + 32768) >> 16;
+}
+
+// MIDI note number -> phase step per 48 kHz tick, equal temperament with A4 (note 69) = 440 Hz.
+// 60 is middle C; add or subtract 12 to change octave.
+chip OscNote48k(note, step) {
+    note[7] = input;
+    step[32] = output;
+    index[6] = note[5:0];
+    low[32], high[32] = wire;
+    switch (index) {
+        case 0: low = 731558; break;  // 0: C-1 8.18 Hz
+        case 1: low = 775059; break;  // 1: C#-1 8.66 Hz
+        case 2: low = 821146; break;  // 2: D-1 9.18 Hz
+        case 3: low = 869974; break;  // 3: D#-1 9.72 Hz
+        case 4: low = 921705; break;  // 4: E-1 10.30 Hz
+        case 5: low = 976513; break;  // 5: F-1 10.91 Hz
+        case 6: low = 1034579; break;  // 6: F#-1 11.56 Hz
+        case 7: low = 1096099; break;  // 7: G-1 12.25 Hz
+        case 8: low = 1161276; break;  // 8: G#-1 12.98 Hz
+        case 9: low = 1230329; break;  // 9: A-1 13.75 Hz
+        case 10: low = 1303488; break;  // 10: A#-1 14.57 Hz
+        case 11: low = 1380998; break;  // 11: B-1 15.43 Hz
+        case 12: low = 1463116; break;  // 12: C0 16.35 Hz
+        case 13: low = 1550118; break;  // 13: C#0 17.32 Hz
+        case 14: low = 1642292; break;  // 14: D0 18.35 Hz
+        case 15: low = 1739948; break;  // 15: D#0 19.45 Hz
+        case 16: low = 1843411; break;  // 16: E0 20.60 Hz
+        case 17: low = 1953026; break;  // 17: F0 21.83 Hz
+        case 18: low = 2069159; break;  // 18: F#0 23.12 Hz
+        case 19: low = 2192197; break;  // 19: G0 24.50 Hz
+        case 20: low = 2322552; break;  // 20: G#0 25.96 Hz
+        case 21: low = 2460658; break;  // 21: A0 27.50 Hz
+        case 22: low = 2606977; break;  // 22: A#0 29.14 Hz
+        case 23: low = 2761996; break;  // 23: B0 30.87 Hz
+        case 24: low = 2926232; break;  // 24: C1 32.70 Hz
+        case 25: low = 3100235; break;  // 25: C#1 34.65 Hz
+        case 26: low = 3284585; break;  // 26: D1 36.71 Hz
+        case 27: low = 3479896; break;  // 27: D#1 38.89 Hz
+        case 28: low = 3686822; break;  // 28: E1 41.20 Hz
+        case 29: low = 3906052; break;  // 29: F1 43.65 Hz
+        case 30: low = 4138318; break;  // 30: F#1 46.25 Hz
+        case 31: low = 4384395; break;  // 31: G1 49.00 Hz
+        case 32: low = 4645104; break;  // 32: G#1 51.91 Hz
+        case 33: low = 4921317; break;  // 33: A1 55.00 Hz
+        case 34: low = 5213953; break;  // 34: A#1 58.27 Hz
+        case 35: low = 5523991; break;  // 35: B1 61.74 Hz
+        case 36: low = 5852465; break;  // 36: C2 65.41 Hz
+        case 37: low = 6200470; break;  // 37: C#2 69.30 Hz
+        case 38: low = 6569170; break;  // 38: D2 73.42 Hz
+        case 39: low = 6959793; break;  // 39: D#2 77.78 Hz
+        case 40: low = 7373644; break;  // 40: E2 82.41 Hz
+        case 41: low = 7812103; break;  // 41: F2 87.31 Hz
+        case 42: low = 8276635; break;  // 42: F#2 92.50 Hz
+        case 43: low = 8768789; break;  // 43: G2 98.00 Hz
+        case 44: low = 9290209; break;  // 44: G#2 103.83 Hz
+        case 45: low = 9842633; break;  // 45: A2 110.00 Hz
+        case 46: low = 10427907; break;  // 46: A#2 116.54 Hz
+        case 47: low = 11047982; break;  // 47: B2 123.47 Hz
+        case 48: low = 11704930; break;  // 48: C3 130.81 Hz
+        case 49: low = 12400941; break;  // 49: C#3 138.59 Hz
+        case 50: low = 13138339; break;  // 50: D3 146.83 Hz
+        case 51: low = 13919586; break;  // 51: D#3 155.56 Hz
+        case 52: low = 14747287; break;  // 52: E3 164.81 Hz
+        case 53: low = 15624207; break;  // 53: F3 174.61 Hz
+        case 54: low = 16553270; break;  // 54: F#3 185.00 Hz
+        case 55: low = 17537579; break;  // 55: G3 196.00 Hz
+        case 56: low = 18580418; break;  // 56: G#3 207.65 Hz
+        case 57: low = 19685267; break;  // 57: A3 220.00 Hz
+        case 58: low = 20855814; break;  // 58: A#3 233.08 Hz
+        case 59: low = 22095965; break;  // 59: B3 246.94 Hz
+        case 60: low = 23409859; break;  // 60: C4 261.63 Hz
+        case 61: low = 24801882; break;  // 61: C#4 277.18 Hz
+        case 62: low = 26276679; break;  // 62: D4 293.66 Hz
+        case 63: low = 27839171; break;  // 63: D#4 311.13 Hz
+        default: low = 0; break;
+    }
+    switch (index) {
+        case 0: high = 29494575; break;  // 64: E4 329.63 Hz
+        case 1: high = 31248413; break;  // 65: F4 349.23 Hz
+        case 2: high = 33106541; break;  // 66: F#4 369.99 Hz
+        case 3: high = 35075158; break;  // 67: G4 392.00 Hz
+        case 4: high = 37160835; break;  // 68: G#4 415.30 Hz
+        case 5: high = 39370534; break;  // 69: A4 440.00 Hz
+        case 6: high = 41711627; break;  // 70: A#4 466.16 Hz
+        case 7: high = 44191930; break;  // 71: B4 493.88 Hz
+        case 8: high = 46819719; break;  // 72: C5 523.25 Hz
+        case 9: high = 49603764; break;  // 73: C#5 554.37 Hz
+        case 10: high = 52553357; break;  // 74: D5 587.33 Hz
+        case 11: high = 55678342; break;  // 75: D#5 622.25 Hz
+        case 12: high = 58989149; break;  // 76: E5 659.26 Hz
+        case 13: high = 62496826; break;  // 77: F5 698.46 Hz
+        case 14: high = 66213081; break;  // 78: F#5 739.99 Hz
+        case 15: high = 70150316; break;  // 79: G5 783.99 Hz
+        case 16: high = 74321671; break;  // 80: G#5 830.61 Hz
+        case 17: high = 78741067; break;  // 81: A5 880.00 Hz
+        case 18: high = 83423255; break;  // 82: A#5 932.33 Hz
+        case 19: high = 88383859; break;  // 83: B5 987.77 Hz
+        case 20: high = 93639437; break;  // 84: C6 1046.50 Hz
+        case 21: high = 99207528; break;  // 85: C#6 1108.73 Hz
+        case 22: high = 105106715; break;  // 86: D6 1174.66 Hz
+        case 23: high = 111356685; break;  // 87: D#6 1244.51 Hz
+        case 24: high = 117978298; break;  // 88: E6 1318.51 Hz
+        case 25: high = 124993653; break;  // 89: F6 1396.91 Hz
+        case 26: high = 132426162; break;  // 90: F#6 1479.98 Hz
+        case 27: high = 140300631; break;  // 91: G6 1567.98 Hz
+        case 28: high = 148643341; break;  // 92: G#6 1661.22 Hz
+        case 29: high = 157482134; break;  // 93: A6 1760.00 Hz
+        case 30: high = 166846509; break;  // 94: A#6 1864.66 Hz
+        case 31: high = 176767719; break;  // 95: B6 1975.53 Hz
+        case 32: high = 187278874; break;  // 96: C7 2093.00 Hz
+        case 33: high = 198415056; break;  // 97: C#7 2217.46 Hz
+        case 34: high = 210213429; break;  // 98: D7 2349.32 Hz
+        case 35: high = 222713370; break;  // 99: D#7 2489.02 Hz
+        case 36: high = 235956596; break;  // 100: E7 2637.02 Hz
+        case 37: high = 249987305; break;  // 101: F7 2793.83 Hz
+        case 38: high = 264852324; break;  // 102: F#7 2959.96 Hz
+        case 39: high = 280601263; break;  // 103: G7 3135.96 Hz
+        case 40: high = 297286682; break;  // 104: G#7 3322.44 Hz
+        case 41: high = 314964268; break;  // 105: A7 3520.00 Hz
+        case 42: high = 333693018; break;  // 106: A#7 3729.31 Hz
+        case 43: high = 353535438; break;  // 107: B7 3951.07 Hz
+        case 44: high = 374557749; break;  // 108: C8 4186.01 Hz
+        case 45: high = 396830112; break;  // 109: C#8 4434.92 Hz
+        case 46: high = 420426858; break;  // 110: D8 4698.64 Hz
+        case 47: high = 445426740; break;  // 111: D#8 4978.03 Hz
+        case 48: high = 471913192; break;  // 112: E8 5274.04 Hz
+        case 49: high = 499974611; break;  // 113: F8 5587.65 Hz
+        case 50: high = 529704648; break;  // 114: F#8 5919.91 Hz
+        case 51: high = 561202526; break;  // 115: G8 6271.93 Hz
+        case 52: high = 594573365; break;  // 116: G#8 6644.88 Hz
+        case 53: high = 629928537; break;  // 117: A8 7040.00 Hz
+        case 54: high = 667386037; break;  // 118: A#8 7458.62 Hz
+        case 55: high = 707070876; break;  // 119: B8 7902.13 Hz
+        case 56: high = 749115498; break;  // 120: C9 8372.02 Hz
+        case 57: high = 793660223; break;  // 121: C#9 8869.84 Hz
+        case 58: high = 840853716; break;  // 122: D9 9397.27 Hz
+        case 59: high = 890853480; break;  // 123: D#9 9956.06 Hz
+        case 60: high = 943826385; break;  // 124: E9 10548.08 Hz
+        case 61: high = 999949222; break;  // 125: F9 11175.30 Hz
+        case 62: high = 1059409297; break;  // 126: F#9 11839.82 Hz
+        case 63: high = 1122405052; break;  // 127: G9 12543.85 Hz
+        default: high = 0; break;
+    }
+    step = note[6] ? high : low;
+}
+
+// depth_hz is the largest pitch swing in Hz, reached at the modulator's peaks.
+// The step stops at zero rather than running backwards.
+chip OscFM48k(step, modulator, depth_hz, out) {
+    step[32] = input;
+    modulator[16], depth_hz[16] = input;
+    out[32] = output;
+    distance[16] = modulator >= 32768 ? modulator - 32768 : 32768 - modulator;
+    // distance / 32768 * depth_hz * 2^32 / 48000 = distance * depth_hz * 2.7307 (178957 / 2^16).
+    swing[34] = distance * depth_hz * 178957 >> 16;
+    const ZERO35[35] = 0;
+    up[35] = ZERO35 + step + swing;
+    out = modulator >= 32768 ? (up > 4294967295 ? 4294967295 : up) : (step > swing ? step - swing : 0);
+}
+
+// Advances by step on each tick. sync = 1 on a tick restarts at phase 0
+// (hard sync); connect another OscPhase's wrap to it. wrap stays 1 from the
+// tick where phase wrapped until the next tick.
+chip OscPhase(clk, tick, reset, sync, step, phase, wrap) {
+    clk, tick, reset, sync = input;
+    step[32] = input;
+    phase[32] = output;
+    wrap = output;
+    accumulator[32] = 0;
+    wrapped[1] = 0;
+    next[32] = accumulator + step;
+    clock(clk, 50MHz) {
+        if (reset) { accumulator = 0; wrapped = 0; }
+        else if (tick) {
+            if (sync) { accumulator = 0; wrapped = 0; }
+            else { accumulator = next; wrapped = next < accumulator; }
+        }
+    }
+    phase = accumulator;
+    wrap = wrapped;
+}
+
+// shape: 0 sine, 1 triangle, 2 saw, 3 pulse, 4 stair, 5 rectified sine,
+//        6 falling saw, 7 silent.
+// width: the pulse's high part in 256ths of a cycle; 128 is a square wave.
+chip OscShape(phase, shape, width, sample) {
+    phase[32] = input;
+    shape[3] = input;
+    width[8] = input;
+    sample[16] = output;
+    sine[16], triangle[16], saw[16], stair[16] = wire;
+    SineWave(phase, sine);
+    TriangleWave(phase, triangle);
+    SawWave(phase, saw);
+    StairWave(phase, stair);
+    magnitude[16] = sine >= 32768 ? sine - 32768 : 32768 - sine;
+    pulse[16] = phase[31:24] < width ? 65535 : 0;
+    switch (shape) {
+        case 0: sample = sine; break;
+        case 1: sample = triangle; break;
+        case 2: sample = saw; break;
+        case 3: sample = pulse; break;
+        case 4: sample = stair; break;
+        case 5: sample = magnitude << 1; break;
+        case 6: sample = saw ^ 65535; break;
+        default: sample = 32768; break;
+    }
+}
+
+// level: 0 is silent (32768), 255 leaves the sample unchanged, 128 is half height.
+chip OscLevel(sample, level, out) {
+    sample[16] = input;
+    level[8] = input;
+    out[16] = output;
+    distance[16] = sample >= 32768 ? sample - 32768 : 32768 - sample;
+    scaled[16] = level == 255 ? distance : distance * level >> 8;
+    out = sample >= 32768 ? 32768 + scaled : 32768 - scaled;
+}
+
+chip Osc(clk, tick, reset, sync, step, shape, width, level, sample, phase, wrap) {
+    clk, tick, reset, sync = input;
+    step[32] = input;
+    shape[3] = input;
+    width[8], level[8] = input;
+    sample[16], phase[32] = output;
+    wrap = output;
+    raw[16] = wire;
+    OscPhase(clk, tick, reset, sync, step, phase, wrap);
+    OscShape(phase, shape, width, raw);
+    OscLevel(raw, level, sample);
+}

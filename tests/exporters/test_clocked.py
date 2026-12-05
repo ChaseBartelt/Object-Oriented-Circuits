@@ -338,7 +338,7 @@ class ClockedTest(unittest.TestCase):
             'clock(missing) { x=1; }', 'clock(y) { x=1; }',
             'clock(clk) { y=1; }', 'clock(clk) { clk=1; }',
             'clock(clk) { STEP=1; }', 'clock(clk) { missing=1; }',
-            'clock(clk) { x=-1; }', 'clock(clk) { x=x*2; }',
+            'clock(clk) { x=-1; }', 'clock(clk) { x=x/2; }',
             'clock(clk) { x=x[4]; }', 'clock(clk) { x=1.2; }',
             'clock(clk) { x=1; } clock(clk) { x=2; }',
             'clock(clk) { else { x=1; } }', 'if (clk) { x=1; }',

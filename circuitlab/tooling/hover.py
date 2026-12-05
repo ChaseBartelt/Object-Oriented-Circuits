@@ -20,6 +20,7 @@ from circuitlab.language.compiler import compile_circuit
 from circuitlab.viewer.device_reference import DeviceReference
 from circuitlab.model.graph import CircuitError
 from circuitlab.language.linked import imported_definitions, read_includes
+from circuitlab.language.syntax import has_chip
 from circuitlab.math.report import component_labels
 from circuitlab.layout.routing import fast_layout
 from circuitlab.viewer.schematic import SchematicView
@@ -77,7 +78,9 @@ class HoverRenderer:
             # QWidget.grab renders without showing a native window.
             return {"text": help_text or name, "image": png(self.device.grab())}
         location = info.wire_at(line, column)
-        if not location:
+        # Digital chips have signals, not electrical wires: the electrical trace
+        # cannot compile them, so it would only report a misleading failure.
+        if not location or has_chip(source):
             return {"text": help_text} if help_text else None
         _, name, terminal, argument = location
         if name.lower().startswith("trans") and terminal >= 3:

@@ -1,4 +1,4 @@
-"""Pure build/program preparation for the verified DE10-Lite HYBRID01 profile.
+"""Pure build/program preparation for the DE10-Lite board profile.
 
 No command is executed here. The viewer runs argv lists asynchronously and asks
 the user to program explicitly. Board constants ship with the Python runtime.
@@ -44,21 +44,21 @@ PORTS = {"MAX10_CLK1_50": "input", **dict.fromkeys(SWITCH_PINS, "input"),
          **dict.fromkeys(LED_PINS, "output"), **dict.fromkeys(HEX_PINS, "output"), "AUDIO_OUT": "output"}
 PINS = {"MAX10_CLK1_50": "P11", **SWITCH_PINS, **LED_PINS, **HEX_PINS, "AUDIO_OUT": "V10"}
 DEVICE = "10M50DAF484C7G"
-TOP = "HYBRID01"
+TOP = "DE10LiteTop"
 QSF_HEADER = '''set_global_assignment -name FAMILY "MAX 10"
 set_global_assignment -name DEVICE 10M50DAF484C7G
-set_global_assignment -name TOP_LEVEL_ENTITY HYBRID01
-set_global_assignment -name VERILOG_FILE build/HYBRID01.v
-set_global_assignment -name SDC_FILE HYBRID01.sdc
+set_global_assignment -name TOP_LEVEL_ENTITY {top}
+set_global_assignment -name VERILOG_FILE build/{top}.v
+set_global_assignment -name SDC_FILE {top}.sdc
 set_global_assignment -name PROJECT_OUTPUT_DIRECTORY build/output_files
 set_global_assignment -name NUM_PARALLEL_PROCESSORS 2
 set_global_assignment -name RESERVE_ALL_UNUSED_PINS "AS INPUT TRI-STATED"
 '''
 
 
-def _constraints(ports, synchronizers):
+def _constraints(ports, synchronizers, top=TOP):
     """Constrain each declared board pin and each independent switch crossing."""
-    qsf = QSF_HEADER.splitlines()
+    qsf = QSF_HEADER.format(top=top).splitlines()
     qsf.extend(f"set_location_assignment PIN_{PINS[pin]} -to {pin}" for pin in ports)
     qsf.extend(f'set_instance_assignment -name IO_STANDARD "3.3-V LVTTL" -to {pin}' for pin in ports)
     if "AUDIO_OUT" in ports:
@@ -83,7 +83,7 @@ def _constraints(ports, synchronizers):
         sdc.extend([
             f"set first_stage [get_registers {{{first}}}]",
             "if {[get_collection_size $first_stage] != 1} {",
-            f'    error "HYBRID01 requires exactly one {first} synchronizer register"',
+            f'    error "{top} requires exactly one {first} synchronizer register"',
             "}",
             f"set_false_path -from [get_ports {{{pin}}}] -to $first_stage",
         ])
@@ -94,7 +94,7 @@ def _constraints(ports, synchronizers):
 # Keep the original oscillator's explicit synchronizer project compatible.
 QSF, SDC = _constraints({"MAX10_CLK1_50": "input", "SW0": "input", "LEDR0": "output", "AUDIO_OUT": "output"},
                         {"SW0": ("sw_meta", "sw_sync")})
-INPUTS = ("build/HYBRID01.v", "HYBRID01.qsf", "HYBRID01.sdc")
+INPUTS = (f"build/{TOP}.v", f"{TOP}.qsf", f"{TOP}.sdc")
 UNCONSTRAINED = ("Illegal Clocks", "Unconstrained Clocks", "Unconstrained Input Ports",
                  "Unconstrained Input Port Paths", "Unconstrained Output Ports", "Unconstrained Output Port Paths")
 ERROR = re.compile(r"(?im)^\s*(?:error|fatal(?: error)?|critical warning)\b")
@@ -117,9 +117,15 @@ def canonical_constraints(text):
                      if line and not line.startswith("#") and not ignored.fullmatch(line))
 
 
-def _input_hashes(directory):
+def _project_inputs(top):
+    if not isinstance(top, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", top):
+        raise FpgaError("The FPGA top must be a valid chip name.")
+    return (f"build/{top}.v", f"{top}.qsf", f"{top}.sdc")
+
+
+def _input_hashes(directory, top=TOP):
     result = {}
-    for name in INPUTS:
+    for name in _project_inputs(top):
         text = (directory / name).read_text(encoding="utf-8-sig")
         result[name] = source_digest(canonical_constraints(text) if name.endswith((".qsf", ".sdc")) else text)
     return result
@@ -129,6 +135,10 @@ def _input_hashes(directory):
 class FpgaProject:
     directory: Path
     source_sha256: str
+    top: str = TOP
+
+    def __post_init__(self):
+        _project_inputs(self.top)
 
     def matches_source(self, source):
         return self.source_sha256 == source_digest(source)
@@ -148,9 +158,10 @@ def compile_de10_lite(source):
 
 def prepare_de10_lite(modules):
     """Build the board wrapper and constraints from already compiled OOC."""
-    if len(modules) != 1 or modules[0][0] != TOP:
-        raise FpgaError("The DE10-Lite profile requires one HYBRID01 chip.")
-    _, declared_ports, body, hdl = modules[0]
+    if len(modules) != 1:
+        raise FpgaError("The DE10-Lite profile requires exactly one compiled chip.")
+    top, declared_ports, body, hdl = modules[0]
+    _project_inputs(top)
     directions = dict(declared_ports)
     for statement in body:
         if declaration := re.fullmatch(r"(.+?)\s*=\s*(input|output)", statement, re.I):
@@ -167,18 +178,18 @@ def prepare_de10_lite(modules):
     for row in (row for row in body if re.match(r"clock\b", row)):
         match = re.fullmatch(r"clock\s*\(\s*MAX10_CLK1_50\s*,\s*([^()]+)\)\s*\{", row)
         if not match or frequency(match[1], 1) != 50_000_000:
-            raise FpgaError("All HYBRID01 clock blocks must use MAX10_CLK1_50 at 50MHz to match the board constraints.")
+            raise FpgaError("All DE10-Lite clock blocks must use MAX10_CLK1_50 at 50MHz to match the board constraints.")
     hdl += "\n"
     if "MAX10_CLK1_50" not in directions:
         if re.search(r"\b(?:reg|always|initial)\b", hdl):
             raise FpgaError("Clockless DE10-Lite chips must be combinational: use wire for computed signals, "
                             "or declare MAX10_CLK1_50 for stored state and clock blocks.")
-        return hdl, *_constraints(directions, {})
+        return hdl, *_constraints(directions, {}, top)
     if _manual_synchronizer(body, hdl):
         if switches != ["SW0"]:
             raise FpgaError("For multiple switches, remove the manual sw_meta/sw_sync declarations and assignments "
                             "and read SW0 directly. Each switch will be synchronized automatically.")
-        return hdl, *_constraints(directions, {"SW0": ("sw_meta", "sw_sync")})
+        return hdl, *_constraints(directions, {"SW0": ("sw_meta", "sw_sync")}, top)
 
     synchronizers = {pin: (f"ooc_{pin.lower()}_meta", f"ooc_{pin.lower()}_sync") for pin in switches}
     declarations, updates = [], []
@@ -188,7 +199,11 @@ def prepare_de10_lite(modules):
 
     # Separate module scopes allow user state names to coincide with these
     # compiler-generated names. Only the known module declaration is renamed.
-    user_hdl = hdl.replace("module HYBRID01 (", "module ooc_user_HYBRID01 (", 1)
+    user_top = f"ooc_user_{top}"
+    declaration = f"module {top} ("
+    if hdl.count(declaration) != 1:
+        raise FpgaError("Generated HDL does not contain the expected chip module.")
+    user_hdl = hdl.replace(declaration, f"module {user_top} (", 1)
     ports = ",\n".join(f"    {direction} wire {pin}" for pin, direction in declared_ports)
     connections = ",\n".join(
         f"        .{pin}({synchronizers[pin][1] if pin in synchronizers else pin})"
@@ -197,20 +212,20 @@ def prepare_de10_lite(modules):
     declarations_text = "\n".join(declarations)
     updates_text = "\n".join(updates)
     wrapper = f"""// DE10-Lite: each physical switch is synchronized before entering OOC logic.
-module HYBRID01 (
+module {top} (
 {ports}
 );
 {declarations_text}
     always @(posedge MAX10_CLK1_50) begin
 {updates_text}
     end
-    ooc_user_HYBRID01 ooc_logic (
+    {user_top} ooc_logic (
 {connections}
     );
 endmodule
 
 """
-    qsf, sdc = _constraints(directions, synchronizers)
+    qsf, sdc = _constraints(directions, synchronizers, top)
     return wrapper + user_hdl, qsf, sdc
 
 
@@ -247,18 +262,20 @@ def _manual_synchronizer(body, hdl):
 # Write the generated HDL and board constraints together with fingerprints used later
 # to reject programming from mismatched source or stale build settings.
 def prepare_project(source, build_dir):
-    hdl, qsf, sdc = compile_de10_lite(source)
+    modules = compile_chips(source)
+    hdl, qsf, sdc = prepare_de10_lite(modules)
+    top = modules[0][0]
     root = Path(build_dir).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    directory = Path(tempfile.mkdtemp(prefix="hybrid01-", dir=root))
+    directory = Path(tempfile.mkdtemp(prefix=f"{top}-", dir=root))
     (directory / "build").mkdir()
-    (directory / "build/HYBRID01.v").write_text(hdl, encoding="utf-8")
-    (directory / "HYBRID01.qpf").write_text('PROJECT_REVISION = "HYBRID01"\n', encoding="utf-8")
-    (directory / "HYBRID01.qsf").write_text(qsf, encoding="utf-8")
-    (directory / "HYBRID01.sdc").write_text(sdc, encoding="utf-8")
-    project = FpgaProject(directory, source_digest(source))
-    record = {"source_sha256": project.source_sha256, "inputs": _input_hashes(directory),
-              "input_mtime_ns": max((directory / name).stat().st_mtime_ns for name in INPUTS)}
+    (directory / f"build/{top}.v").write_text(hdl, encoding="utf-8")
+    (directory / f"{top}.qpf").write_text(f'PROJECT_REVISION = "{top}"\n', encoding="utf-8")
+    (directory / f"{top}.qsf").write_text(qsf, encoding="utf-8")
+    (directory / f"{top}.sdc").write_text(sdc, encoding="utf-8")
+    project = FpgaProject(directory, source_digest(source), top)
+    record = {"top": top, "source_sha256": project.source_sha256, "inputs": _input_hashes(directory, top),
+              "input_mtime_ns": max((directory / name).stat().st_mtime_ns for name in _project_inputs(top))}
     (directory / "ooc-build.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
     return project
 
@@ -282,7 +299,7 @@ def discover_quartus(path=""):
 
 
 def build_command(project, quartus_bin):
-    return [str(Path(quartus_bin) / "quartus_sh.exe"), "--flow", "compile", TOP]
+    return [str(Path(quartus_bin) / "quartus_sh.exe"), "--flow", "compile", project.top]
 
 
 def cable_list_command(quartus_bin):
@@ -334,10 +351,11 @@ def verify_build(project):
     directory = project.directory
     try:
         record = json.loads((directory / "ooc-build.json").read_text(encoding="utf-8"))
-        if record["source_sha256"] != project.source_sha256 or record["inputs"] != _input_hashes(directory):
+        if (record["top"] != project.top or record["source_sha256"] != project.source_sha256
+                or record["inputs"] != _input_hashes(directory, project.top)):
             raise FpgaError("The generated project changed; build again before programming.")
         out = directory / "build/output_files"
-        names = ("HYBRID01.sof", "HYBRID01.sta.summary", "HYBRID01.sta.rpt", "HYBRID01.flow.rpt")
+        names = tuple(f"{project.top}.{suffix}" for suffix in ("sof", "sta.summary", "sta.rpt", "flow.rpt"))
         artifacts = [out / name for name in names]
         if any(not p.is_file() or not p.stat().st_size or p.stat().st_mtime_ns < record["input_mtime_ns"] for p in artifacts):
             raise FpgaError("A fresh, complete Quartus build is required before programming.")
@@ -346,7 +364,7 @@ def verify_build(project):
             raise FpgaError("Quartus did not report a successful build for the DE10-Lite device.")
         if ERROR.search(timing + "\n" + flow):
             raise FpgaError("Resolve Quartus errors or critical warnings before programming.")
-        clocked = "create_clock " in canonical_constraints((directory / "HYBRID01.sdc").read_text())
+        clocked = "create_clock " in canonical_constraints((directory / f"{project.top}.sdc").read_text())
         required = (" Setup ", " Hold ", " Minimum Pulse Width ") if clocked else (" Setup ", " Hold ")
         sections = re.findall(r"(?m)^Type\s*:\s*(.+)\nSlack\s*:\s*(\S+)", summary)
         if len(sections) != len(re.findall(r"(?m)^Type\s*:", summary)) or not all(

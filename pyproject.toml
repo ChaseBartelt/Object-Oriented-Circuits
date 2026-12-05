@@ -22,4 +22,4 @@ namespaces = false
 # Ship chip definitions and shared geometry along with Python modules so installed previews
 # and includes resolve without a copy of the development checkout.
 [tool.setuptools.package-data]
-circuitlab = ["libraries/layouts/*.json", "libraries/chips/*/*.ckt"]
+circuitlab = ["libraries/layouts/*.json", "libraries/chips/*/*.ckt", "libraries/chips/audio/*.v"]

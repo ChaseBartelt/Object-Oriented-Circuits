@@ -222,6 +222,7 @@ class FpgaPerformanceFlowTest(unittest.TestCase):
         for item in self.patches:
             item.start()
         self.dialog = FpgaDialog(None, lambda: tuple(self.document), build_dir=self.root / "builds")
+        self.dialog.backend.setCurrentIndex(self.dialog.backend.findData("quartus"))
         self.dialog._tools = Mock(return_value=self.bins)
 
     def tearDown(self):

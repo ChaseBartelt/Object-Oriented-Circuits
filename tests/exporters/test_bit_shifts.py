@@ -2,6 +2,7 @@
 # Compare lowered expressions, ordinary cycle stepping, and accelerated stepping on the same
 # unsigned widths so an optimization cannot hide a truncation, precedence, or wraparound error.
 
+from pathlib import Path
 import unittest
 
 from circuitlab.exporters.verilog import export_verilog
@@ -44,7 +45,7 @@ class BitShiftTest(unittest.TestCase):
         self.assertEqual(sim.values['z'], 2)
 
     def test_compound_updates_read_previous_state_and_wrap(self):
-        operations = {'-=': lambda a,b:a-b, '&=':lambda a,b:a&b,
+        operations = {'-=': lambda a,b:a-b, '*=': lambda a,b:a*b, '&=':lambda a,b:a&b,
                       '|=':lambda a,b:a|b, '^=':lambda a,b:a^b,
                       '<<=':lambda a,b:a<<b, '>>=':lambda a,b:a>>b}
         for op, expected in operations.items():
@@ -121,6 +122,41 @@ class BitShiftTest(unittest.TestCase):
             for bit in range(4):
                 sim.set_input(f'SW{bit}', (value >> bit) & 1)
             self.assertEqual(sum(sim.values[f'LEDR{bit}'] << bit for bit in range(4)), (value << 1) & 15)
+
+    def test_multiply_keeps_the_full_product_and_binds_tighter_than_add(self):
+        source = '''chip Product(a,b,c,full,low,mixed,top) {
+            a[8],b[8],c[8]=input;
+            full[16],low[8],mixed[16],top[8]=output;
+            full=a * b; low=a * b; mixed=c + a * b; top=a * b >> 8;
+        }'''
+        self.assertIn('wire [15:0]', export_verilog(source))
+        self.assertIn('(a * b)', export_verilog(source))
+        sim = DigitalSimulation(source)
+        sim.set_input('c', 7)
+        for a in (0, 1, 3, 128, 200, 255):
+            for b in (0, 1, 2, 199, 255):
+                sim.set_input('a', a)
+                sim.set_input('b', b)
+                values = [sim.values[p] for p in ('full', 'low', 'mixed', 'top')]
+                self.assertEqual(values, [a * b, a * b & 255, (7 + a * b) & 65535, a * b >> 8])
+
+    def test_multiply_matches_the_hand_written_frequency_step(self):
+        path = Path(__file__).parents[2] / 'examples/advanced/FPGAOSC/FrequencyStep48k.ckt'
+        chain = DigitalSimulation(path.read_text())
+        product = DigitalSimulation('''chip Step(frequency_hz, phase_step) {
+            frequency_hz[16] = input; phase_step[32] = output;
+            bounded[16] = frequency_hz > 20000 ? 20000 : frequency_hz;
+            phase_step = (bounded * 5864062015 + 32768) >> 16;
+        }''')
+        for hz in (*range(0, 20001, 97), 1, 440, 20000, 20001, 65535):
+            chain.set_input('frequency_hz', hz)
+            product.set_input('frequency_hz', hz)
+            self.assertEqual(product.values['phase_step'], chain.values['phase_step'], hz)
+
+    def test_product_wider_than_4096_bits_fails(self):
+        with self.assertRaisesRegex(CircuitError, '4096 bits'):
+            export_verilog('''chip Huge(a,b,y){a[4000],b[200]=input;y=output;
+                wide[4096]=a * b; y=wide[0];}''')
 
     def test_invalid_or_undriven_compound_targets_fail(self):
         for statement in ('missing <<= 1;', 'a >>= 1;', 'y ^= 1;', 'value <<= ;'):

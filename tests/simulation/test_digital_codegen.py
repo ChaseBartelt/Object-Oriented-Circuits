@@ -8,7 +8,7 @@ from unittest.mock import patch
 from circuitlab.math.digital import DigitalSimulation, _expression
 
 
-OPERATORS = {"+": operator.add, "-": operator.sub, "&": operator.and_,
+OPERATORS = {"+": operator.add, "-": operator.sub, "*": operator.mul, "&": operator.and_,
              "|": operator.or_, "^": operator.xor, "<<": operator.lshift,
              ">>": operator.rshift, "==": operator.eq, "!=": operator.ne,
              "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
@@ -43,7 +43,8 @@ def evaluate(tree, values, widths):
         no, no_width = evaluate(tree[3], values, widths)
         return yes if left else no, max(yes_width, no_width)
     right, right_width = evaluate(tree[2], values, widths)
-    width = 1 if op in BOOLEAN else size if op in {"<<", ">>"} else max(size, right_width)
+    width = (1 if op in BOOLEAN else size if op in {"<<", ">>"}
+             else size + right_width if op == "*" else max(size, right_width))
     value = 0 if op in {"<<", ">>"} and right >= size else OPERATORS[op](left, right)
     return value & ((1 << width) - 1), width
 

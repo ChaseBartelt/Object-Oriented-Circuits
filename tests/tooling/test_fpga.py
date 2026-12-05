@@ -68,8 +68,9 @@ class FpgaBackendTest(unittest.TestCase):
     def built(self, summary=GOOD_SUMMARY, timing=GOOD_TIMING, flow=GOOD_FLOW):
         out = self.project.directory / "build/output_files"
         out.mkdir(exist_ok=True)
-        for name, data in {"HYBRID01.sof": b"sample bitstream", "HYBRID01.sta.summary": summary.encode(),
-                           "HYBRID01.sta.rpt": timing.encode(), "HYBRID01.flow.rpt": flow.encode()}.items():
+        top = self.project.top
+        for name, data in {f"{top}.sof": b"sample bitstream", f"{top}.sta.summary": summary.encode(),
+                           f"{top}.sta.rpt": timing.encode(), f"{top}.flow.rpt": flow.encode()}.items():
             path = out / name
             path.write_bytes(data)
             stamp = json.loads((self.project.directory / "ooc-build.json").read_text())["input_mtime_ns"] + 1_000_000
@@ -92,16 +93,52 @@ class FpgaBackendTest(unittest.TestCase):
         # Independent board constraints archived from commit 890a7698f9ee;
         # the optional root FPGA project was removed. Accept a matching profile,
         # never a mixed legacy/auto pair, without regenerating this reference.
-        profiles = ((fpga.QSF, fpga.SDC), fpga.compile_de10_lite(DIRECT_SOURCE)[1:],
+        profiles = ((fpga.QSF, fpga.SDC), fpga.compile_de10_lite(SOURCE)[1:], fpga.compile_de10_lite(DIRECT_SOURCE)[1:],
                     fpga.compile_de10_lite(switch_led_source())[1:])
         self.assertIn(actual, [tuple(fpga.canonical_constraints(text) for text in pair) for pair in profiles])
 
-    def test_profile_rejects_other_top_ports_or_incorrect_clock(self):
-        for source in (SOURCE.replace("HYBRID01", "OtherTop"), SOURCE.replace("LEDR0", "LED0"),
+    def test_profile_rejects_unsupported_ports_or_incorrect_clock(self):
+        for source in (SOURCE.replace("LEDR0", "LED0"),
                        SOURCE.replace("50MHz", "25MHz"), SOURCE.replace(", 50MHz", ""),
                        SOURCE + "\nchip Extra(a, y) { a = input; y = output; y = a; }\n"):
             with self.subTest(source=source[:40]), self.assertRaises(ValueError):
                 fpga.prepare_project(source, self.root)
+
+    def test_chip_name_is_preserved_through_build_reports_and_programming(self):
+        for top in ("SineOscillator", "board_logic_2", "ooc_user_Example"):
+            source = DIRECT_SOURCE.replace("HYBRID01", top)
+            self.project = fpga.prepare_project(source, self.root)
+            with self.subTest(top=top):
+                self.assertEqual(self.project.top, top)
+                self.assertIn(f"module {top} (", (self.project.directory/f"build/{top}.v").read_text())
+                self.assertIn(f"module ooc_user_{top} (", (self.project.directory/f"build/{top}.v").read_text())
+                self.assertEqual((self.project.directory/f"{top}.qpf").read_text(), f'PROJECT_REVISION = "{top}"\n')
+                qsf = (self.project.directory/f"{top}.qsf").read_text()
+                self.assertIn(f"TOP_LEVEL_ENTITY {top}", qsf)
+                self.assertIn(f"VERILOG_FILE build/{top}.v", qsf)
+                self.assertIn(f"SDC_FILE {top}.sdc", qsf)
+                record = json.loads((self.project.directory/"ooc-build.json").read_text())
+                self.assertEqual(record["top"], top)
+                self.assertEqual(set(record["inputs"]), set(fpga._project_inputs(top)))
+                self.assertEqual(fpga.build_command(self.project, self.root)[-1], top)
+                self.built()
+                sof = fpga.verify_build(self.project)
+                self.assertEqual(sof.name, top+".sof")
+                argv = fpga.program_command(self.project, self.root, "USB-Blaster [USB-0]", source=source)
+                self.assertEqual(argv[-1], f"P;{sof}@1")
+                other_top = fpga.FpgaProject(self.project.directory, self.project.source_sha256, "DifferentName")
+                with self.assertRaises(fpga.FpgaError): fpga.verify_build(other_top)
+
+    def test_custom_names_work_for_clockless_and_manual_synchronizers(self):
+        for source in (CLOCKLESS_SOURCE, LEGACY_SOURCE):
+            source = source.replace("HYBRID01", "MyCircuit")
+            project = fpga.prepare_project(source, self.root)
+            hdl = (project.directory/"build/MyCircuit.v").read_text()
+            self.assertIn("module MyCircuit (", hdl)
+            self.assertNotIn("ooc_user_MyCircuit", hdl)
+            self.assertIn("TOP_LEVEL_ENTITY MyCircuit", (project.directory/"MyCircuit.qsf").read_text())
+        for name in ("bad-name", "../other", "name\ncommand", ""):
+            with self.assertRaises(fpga.FpgaError): fpga.FpgaProject(self.root, "a"*64, name)
 
     def test_verified_artifacts_are_fingerprinted_and_can_be_rechecked(self):
         out = self.built()
@@ -160,7 +197,7 @@ class FpgaBackendTest(unittest.TestCase):
 
     def test_changed_generated_hdl_or_constraints_are_rejected(self):
         self.built()
-        for filename in fpga.INPUTS:
+        for filename in fpga._project_inputs(self.project.top):
             path = self.project.directory / filename
             original = path.read_text()
             path.write_text(original + "\nchanged\n")
@@ -292,8 +329,8 @@ class AutomaticSwitchSyncTest(unittest.TestCase):
     def test_exact_legacy_two_stage_pattern_is_preserved_without_extra_latency(self):
         hdl, qsf, sdc = fpga.compile_de10_lite(LEGACY_SOURCE)
         self.assertEqual(hdl.strip(), export_verilog(LEGACY_SOURCE).strip())
-        self.assertEqual(qsf, fpga.QSF)
-        self.assertEqual(sdc, fpga.SDC)
+        self.assertEqual(qsf, fpga.QSF.replace(fpga.TOP, "HYBRID01"))
+        self.assertEqual(sdc, fpga.SDC.replace(fpga.TOP, "HYBRID01"))
         self.assertEqual(len(re.findall(r'\bmodule\s+', hdl)), 1)
         self.assertNotIn('ooc_sw0_meta', hdl)
 
@@ -304,7 +341,7 @@ class AutomaticSwitchSyncTest(unittest.TestCase):
             with self.subTest(meta=meta, sync=sync):
                 hdl, qsf, sdc = fpga.compile_de10_lite(source)
                 self.assertEqual(hdl.strip(), export_verilog(source).strip())
-                self.assertEqual((qsf, sdc), (fpga.QSF, fpga.SDC))
+                self.assertEqual((qsf, sdc), (fpga.QSF.replace(fpga.TOP, "HYBRID01"), fpga.SDC.replace(fpga.TOP, "HYBRID01")))
                 sim = EmittedClock(hdl)
                 self.assertEqual(sim.state, {'sw_meta': meta, 'sw_sync': sync})
                 self.assertEqual(sim.tick(SW0=0), {'sw_meta': 0, 'sw_sync': meta})

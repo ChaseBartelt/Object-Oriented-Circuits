@@ -11,7 +11,7 @@ from circuitlab.math.analysis import analyze, diagnostics
 from circuitlab.language.compiler import compile_circuit
 from circuitlab.model.graph import CircuitError
 from circuitlab.math.report import result_rows
-from circuitlab.exporters.verilog import compile_chips
+from circuitlab.exporters.verilog import check_chips
 from circuitlab.tooling.session import CircuitSession, issue_for
 
 # Editors may capture terminal output using the Windows code page.
@@ -51,7 +51,7 @@ def main(argv=None):
         if CircuitSession(path=path, source=source).is_digital():
             if args.command == "solve":
                 raise CircuitError("Digital chips use the Verilog compiler. Run check to validate this file.")
-            compile_chips(source, path=path)
+            check_chips(source, path=path)
             print("Check passed (digital chip).")
             return 0
 

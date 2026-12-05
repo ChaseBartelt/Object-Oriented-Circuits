@@ -96,6 +96,27 @@ class CliTest(unittest.TestCase):
             self.assertNotEqual(invalid.returncode, 0)
             self.assertIn(f"{child}(2): error OOC001:", invalid.stderr)
 
+    def test_chip_only_library_with_child_calls_is_checked_as_a_library(self):
+        for name in ("Osc.ckt", "Waveforms.ckt", "Oscillators.ckt"):
+            with self.subTest(name=name):
+                checked = self.run_cli("check", ROOT / "examples/advanced/FPGAOSC" / name)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                self.assertIn("Check passed (digital chip).", checked.stdout)
+        library = ("chip Invert(a, y) { a = input; y = output; y = !a; }\n"
+                   "chip Pair(a, y) {\n    a = input; y = output; middle = wire;\n"
+                   "    Invert(a, middle);\n    Invert(middle, y);\n}\n")
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "pair.ckt"
+            path.write_text(library, encoding="utf-8")
+            self.assertEqual(self.run_cli("check", path).returncode, 0)
+            path.write_text(library.replace("Invert(middle, y)", "Invrt(middle, y)"), encoding="utf-8")
+            unknown = self.run_cli("check", path)
+            path.write_text(library.replace("middle = wire", "middle[4] = wire"), encoding="utf-8")
+            width = self.run_cli("check", path)
+        self.assertIn(f"{path}(5): error OOC001: Unknown behavioral chip", unknown.stderr)
+        self.assertIn(f"{path}(4): error OOC001:", width.stderr)
+        self.assertIn("different width", width.stderr)
+
     def test_solver_error_guidance_and_locations_match_the_viewer(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "nonlinear.ckt"

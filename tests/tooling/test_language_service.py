@@ -35,6 +35,16 @@ class LanguageServiceTest(unittest.TestCase):
         corrected = source.replace(fix["expected"], fix["text"])
         self.assertFalse(self.request(corrected)["diagnostics"])
 
+    def test_chip_only_library_checks_its_child_calls_in_place(self):
+        path = ROOT / "examples/advanced/FPGAOSC/Osc.ckt"
+        source = path.read_text(encoding="utf-8")
+        self.assertEqual(self.request(source, file=path)["diagnostics"], [])
+        call = "    OscPhase(clk, tick, reset, sync, step, phase, wrap);"
+        broken = source.replace(call, call.replace("step,", "width,"))
+        issue, = self.request(broken, file=path)["diagnostics"]
+        self.assertEqual(issue["range"]["start"]["line"], source.split("\n").index(call))
+        self.assertIn("different width", issue["message"])
+
     def test_digital_width_pin_and_expression_errors_come_from_real_compiler(self):
         sources = [
             'chip Bad(a,y) { a = input; y[0] = output; y = a; }',

@@ -8,10 +8,10 @@ from fractions import Fraction
 
 from circuitlab.model.graph import CircuitError
 
-TOKEN = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*|[0-9]+(?:_[0-9]+)*|==|!=|<=|>=|<<|>>|&&|\|\||[!+\-&^|<>()\[\]:?,])")
+TOKEN = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*|[0-9]+(?:_[0-9]+)*|==|!=|<=|>=|<<|>>|&&|\|\||[!+\-*&^|<>()\[\]:?,])")
 PRECEDENCE = {"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5,
               "==": 6, "!=": 6, "<": 7, "<=": 7, ">": 7, ">=": 7,
-              "<<": 8, ">>": 8, "+": 9, "-": 9}
+              "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10}
 DECIMAL = r"[0-9]+(?:_[0-9]+)*(?:\.[0-9]+(?:_[0-9]+)*)?"
 FREQUENCY = rf"({DECIMAL})\s*(Hz|kHz|MHz|GHz)"
 SELECTOR = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*([0-9]+(?:_[0-9]+)*)\s*(?::\s*([0-9]+(?:_[0-9]+)*)\s*)?\]")
@@ -122,7 +122,7 @@ class Expressions:
         while offset < len(text):
             match = TOKEN.match(text, offset)
             if not match:
-                raise CircuitError("Use unsigned signals, literals, bit reads, +, -, shifts, comparisons or Boolean operators.", line)
+                raise CircuitError("Use unsigned signals, literals, bit reads, +, -, *, shifts, comparisons or Boolean operators.", line)
             self.tokens.append(match[1])
             offset = match.end()
         if len(self.tokens) > 256:
@@ -225,8 +225,13 @@ class Expressions:
         while PRECEDENCE.get(self.peek(), 0) >= minimum:
             op = self.take()
             right, right_width = self.binary(PRECEDENCE[op] + 1)
+            # A product keeps every bit (the widths add); assigning it to a
+            # narrower signal truncates it like any other value.
             width = (1 if op in {"==", "!=", "<", "<=", ">", ">=", "&&", "||"}
-                     else left_width if op in {"<<", ">>"} else max(left_width, right_width))
+                     else left_width if op in {"<<", ">>"}
+                     else left_width + right_width if op == "*" else max(left_width, right_width))
+            if width > 4096:
+                raise CircuitError("A product would be wider than 4096 bits; multiply narrower values.", self.line)
             operands = (left, left_width, right, right_width)
             left, left_width = self.temporary(f"({left} {op} {right})", width)
             if op == "+":
@@ -356,7 +361,7 @@ def compile_clocks(clocks, signals, states, directions):
                 if condition:
                     output.extend(conditional(indent, condition[1], number, update_rate))
                     continue
-                assignment = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^]]+\])?)\s*(<<=|>>=|[+\-&|^]=|=)\s*(.+)", statement)
+                assignment = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*(?:\s*\[[^]]+\])?)\s*(<<=|>>=|[+\-*&|^]=|=)\s*(.+)", statement)
                 target = assignment[1].partition("[")[0].strip() if assignment else ""
                 if not assignment or target not in states:
                     raise CircuitError("Clock blocks assign declared state and support if / else and every blocks.", number)

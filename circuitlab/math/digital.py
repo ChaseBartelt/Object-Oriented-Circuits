@@ -27,7 +27,7 @@ from circuitlab.model.graph import CircuitError
 # Multi-character operators precede their single-character prefixes.
 # Unknown-state literals (x/z) and general Verilog syntax are not supported.
 LEX = re.compile(r"\s+|//[^\n]*|[0-9]+'[bd][0-9]+|[A-Za-z_][A-Za-z0-9_]*|[0-9]+|"
-                 r"==|!=|<=|>=|<<|>>|&&|\|\||[!+\-&^|<>()\[\]{}?:;,.=@]")
+                 r"==|!=|<=|>=|<<|>>|&&|\|\||[!+\-*&^|<>()\[\]{}?:;,.=@]")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -334,7 +334,7 @@ class _Parser:
 
 # Generate bytecode from the simulator's validated integer-expression tree.
 # Source identifiers become numeric slot indexes; no user text is compiled as Python.
-_BINARY_AST = {"+": ast.Add, "-": ast.Sub, "&": ast.BitAnd, "|": ast.BitOr,
+_BINARY_AST = {"+": ast.Add, "-": ast.Sub, "*": ast.Mult, "&": ast.BitAnd, "|": ast.BitOr,
                "^": ast.BitXor, "<<": ast.LShift, ">>": ast.RShift}
 _COMPARE_AST = {"==": ast.Eq, "!=": ast.NotEq, "<": ast.Lt, "<=": ast.LtE,
                 ">": ast.Gt, ">=": ast.GtE}
@@ -416,7 +416,8 @@ def _expression(node, names, widths, slots, *, keep_ast=False, inline=None):
             no, no_width, no_reads = bind(tree[3], level + 1, names)
             return ast.IfExp(test=left, body=yes, orelse=no), max(yes_width, no_width), reads | yes_reads | no_reads
         right, right_width, right_reads = bind(tree[2], level + 1, names)
-        width = 1 if op in BOOLEAN else left_width if op in {"<<", ">>"} else max(left_width, right_width)
+        width = (1 if op in BOOLEAN else left_width if op in {"<<", ">>"}
+                 else left_width + right_width if op == "*" else max(left_width, right_width))
         if op in _COMPARE_AST:
             value = ast.Compare(left=left, ops=[_COMPARE_AST[op]()], comparators=[right])
         elif op in {"&&", "||"}:

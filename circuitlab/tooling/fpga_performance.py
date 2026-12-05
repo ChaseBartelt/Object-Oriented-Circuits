@@ -46,8 +46,9 @@ def _minimum(values):
 def _record(project):
     record = json.loads((project.directory / "ooc-build.json").read_text(encoding="utf-8"))
     if (not re.fullmatch(r"[a-f0-9]{64}", project.source_sha256)
+            or record["top"] != project.top
             or record["source_sha256"] != project.source_sha256
-            or record["inputs"] != fpga._input_hashes(project.directory)
+            or record["inputs"] != fpga._input_hashes(project.directory, project.top)
             or not isinstance(record["input_mtime_ns"], int)):
         raise ValueError("The generated project changed; rebuild to obtain matching measurements.")
     return record
@@ -150,7 +151,7 @@ diagnosing a failed build, so resource and timing availability are independent.
     result = {
         "schema": 1, "captured_at": datetime.now(timezone.utc).isoformat(),
         "source_path": str(source_path), "source_sha256": project.source_sha256,
-        "build_directory": str(project.directory), "device": "", "quartus_version": "",
+        "build_directory": str(project.directory), "top": project.top, "device": "", "quartus_version": "",
         "constraints_sha256": "", "verified": bool(verified),
         "verification_error": str(verification_error),
         "metrics": dict.fromkeys(METRICS),
@@ -167,12 +168,12 @@ diagnosing a failed build, so resource and timing availability are independent.
     constraints = {key: value for key, value in record["inputs"].items() if key.endswith((".qsf", ".sdc"))}
     result["constraints_sha256"] = hashlib.sha256(json.dumps(constraints, sort_keys=True).encode()).hexdigest()
     result["clockless"] = "create_clock " not in fpga.canonical_constraints(
-        (project.directory / "HYBRID01.sdc").read_text())
+        (project.directory / f"{project.top}.sdc").read_text())
     out = project.directory / "build/output_files"
     stamp = record["input_mtime_ns"]
-    fit = _fresh_text(out / f"{fpga.TOP}.fit.summary", stamp, notes)
-    summary = _fresh_text(out / f"{fpga.TOP}.sta.summary", stamp, notes)
-    timing = _fresh_text(out / f"{fpga.TOP}.sta.rpt", stamp, notes)
+    fit = _fresh_text(out / f"{project.top}.fit.summary", stamp, notes)
+    summary = _fresh_text(out / f"{project.top}.sta.summary", stamp, notes)
+    timing = _fresh_text(out / f"{project.top}.sta.rpt", stamp, notes)
     props = _properties(fit)
     result["device"] = props.get("Device", "")
     result["quartus_version"] = props.get("Quartus Prime Version", "")
@@ -213,7 +214,7 @@ def report_command(project, quartus_bin):
     """Prepare and return an asynchronous Quartus STA command for fitted paths."""
     record = _record(project)
     script = project.directory / "ooc-performance.tcl"
-    script.write_text(_TCL.replace("@SOURCE_SHA256@", project.source_sha256), encoding="utf-8")
+    script.write_text(_TCL.replace("@SOURCE_SHA256@", project.source_sha256).replace("@PROJECT_TOP@", project.top), encoding="utf-8")
     request = {"source_sha256": project.source_sha256, "inputs": record["inputs"], "requested_ns": time.time_ns()}
     (project.directory / REQUEST_FILE).write_text(json.dumps(request), encoding="utf-8")
     return [str(Path(quartus_bin) / "quartus_sta.exe"), "-t", str(script)]
@@ -221,7 +222,7 @@ def report_command(project, quartus_bin):
 
 _TCL = r'''# OOC: read the fitted timing database without changing build constraints.
 load_package sta
-project_open HYBRID01
+project_open @PROJECT_TOP@
 create_timing_netlist
 read_sdc
 proc clean_field {value} {

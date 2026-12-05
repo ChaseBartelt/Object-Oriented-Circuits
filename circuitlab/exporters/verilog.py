@@ -4,6 +4,7 @@
 # separately so missing assignments do not accidentally infer unsupported storage.
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 from graphlib import CycleError, TopologicalSorter
 import re
 
@@ -420,6 +421,45 @@ def _module(name, pins, body, header_line):
 def compile_chips(source: str, *, instances=None, path=None, read_source=None):
     """Return each validated chip's pins, body, and Verilog, with optional assembly instances."""
     return _compile_digital_source(source, instances, path, read_source)[0]
+
+
+def check_chips(source: str, *, path=None, read_source=None):
+    """Validate a digital document for the editor and command-line check.
+
+    A chip-only library whose chips call other chips cannot be compiled on its
+    own. Check it the way an including document would use it instead: one
+    temporary main instantiates each of the file's chips that no other chip in
+    the file calls, so every child connection, width and body is validated.
+    """
+    from circuitlab.language.digital_structure import CALL, _definitions, digital_library_interfaces
+    if digital_library_interfaces(source) is None:
+        return compile_chips(source, path=path, read_source=read_source)
+    chips, _ = _definitions(source, require_main=False)
+    called = {match[1] for chip in chips.values() for text, _, _ in chip.body
+              if (match := CALL.fullmatch(text))}
+    top = "ooc_library_check"
+    declarations, calls = [], []
+    for index, chip in enumerate(chip for chip in chips.values() if chip.name not in called):
+        nets = []
+        for pin in chip.pins:
+            net, width = f"{top}{index}_{pin}", chip.signals[pin]
+            declarations.append(f"    {net}{'' if width is None else f'[{width}]'} = {chip.directions[pin]};")
+            nets.append(net)
+        calls.append(f"    {chip.name}({', '.join(nets)});")
+    lines = source.count("\n") + 1
+    try:
+        return compile_chips(source + "\nmain " + top + " {\n" + "\n".join(declarations + calls) + "\n}\n",
+                             path=path, read_source=read_source)
+    except CircuitError as error:
+        entry = Path(path).resolve() if path is not None else None
+        in_entry = error.path is None or (entry is not None and Path(error.path).resolve() == entry)
+        if not in_entry or not error.line or error.line <= lines:
+            raise
+        # A problem in the temporary main is reported on the chip it instantiates.
+        number = error.line - lines - 2 - len(declarations)
+        chip = next((chip for chip in chips.values() if 0 <= number < len(calls)
+                     and calls[number].lstrip().startswith(chip.name + "(")), None)
+        raise CircuitError(error.message, chip.line if chip else None, error.code, path=error.path) from None
 
 
 @dataclass(frozen=True)

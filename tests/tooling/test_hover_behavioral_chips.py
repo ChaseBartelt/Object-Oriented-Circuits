@@ -51,6 +51,15 @@ class BehavioralChipHoverTest(unittest.TestCase):
                 self.assertEqual(result["components"], ["Vsignal"])
                 self.assertTrue(base64.b64decode(result["image"]).startswith(b"\x89PNG\r\n\x1a\n"))
 
+    def test_digital_chip_lines_do_not_attempt_an_electrical_wire_trace(self):
+        source = ("chip OscHz48k(hz, step) {\n    hz[16] = input;\n    step[32] = output;\n"
+                  "    bounded[16] = hz > 24000 ? 24000 : hz;\n"
+                  "    step = (bounded * 5864062015 + 32768) >> 16;\n}\n")
+        for token in ("step = (", "(bounded *", "5864062015"):
+            with self.subTest(token=token):
+                result = self.preview(source, token, 2)
+                self.assertNotIn("Preview unavailable", (result or {}).get("text", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

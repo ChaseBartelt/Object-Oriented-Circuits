@@ -15,14 +15,15 @@ import operator
 # Use the same unsigned operators as the ordinary digital interpreter.
 # Evaluation below applies width masks; the operator functions themselves
 # use Python integers, which have no fixed hardware width.
-OPS = {"+": operator.add, "-": operator.sub, "&": operator.and_,
+OPS = {"+": operator.add, "-": operator.sub, "*": operator.mul, "&": operator.and_,
        "|": operator.or_, "^": operator.xor, "==": operator.eq,
        "!=": operator.ne, "<": operator.lt, "<=": operator.le,
        ">": operator.gt, ">=": operator.ge, "<<": operator.lshift, ">>": operator.rshift,
        "&&": lambda a, b: bool(a) and bool(b),
        "||": lambda a, b: bool(a) or bool(b)}
 # These operators produce one-bit expressions; shifts retain the left
-# operand's width, while other binary operators use the wider operand.
+# operand's width, a product adds both widths, and other binary operators
+# use the wider operand.
 BOOLEAN = {"==", "!=", "<", "<=", ">", ">=", "&&", "||"}
 
 
@@ -164,7 +165,8 @@ class FastPlan:
                 yes, no = bind(node[2], names, depth + 1), bind(node[3], names, depth + 1)
                 return _Expr(op, (left, yes, no), max(yes.width, no.width))
             right = bind(node[2], names, depth + 1)
-            width = 1 if op in BOOLEAN else left.width if op in {"<<", ">>"} else max(left.width, right.width)
+            width = (1 if op in BOOLEAN else left.width if op in {"<<", ">>"}
+                     else left.width + right.width if op == "*" else max(left.width, right.width))
             return _Expr(op, (left, right), width)
 
         # Keep statement and branch order, but replace names with slots and

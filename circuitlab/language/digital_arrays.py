@@ -16,7 +16,7 @@ DECLARATION = re.compile(
     rf"({NAME})\s*\[([^\[\]]*)\]\s*\[([^\[\]]*)\]\s*(?:=(?!=)\s*(.+))?"
 )
 SIGNAL_DECLARATION = re.compile(r"(.+?)\s*=\s*(input|output|wire)", re.I)
-ASSIGNMENT = re.compile(r"(<<=|>>=|[+\-&|^]=|=(?!=))\s*(.+)")
+ASSIGNMENT = re.compile(r"(<<=|>>=|[+\-*&|^]=|=(?!=))\s*(.+)")
 MAX_ARRAY_WORDS = 256
 MAX_ARRAY_BITS = 65_536
 MAX_SELECTOR_DEPTH = 64

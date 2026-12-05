@@ -490,6 +490,8 @@ class DigitalSimulationTest(unittest.TestCase):
             "other = (count + 1) + 16; count += 1;",
             "count += other; other += 1;",
             "count = (count + 1) ^ other; other += 1;",
+            "count = count * 3 + 1; other = other * count + 5;",
+            "if (count * 2 < 9) { count += 3; } else { count *= 5; }",
             "every(300ms) { count += 1; } every(500ms) { other += 1; }",
             "count += 1; if (count == 3) { count = 7; } count += 2;",
             "if (clk) { count += 1; } other = clk;",

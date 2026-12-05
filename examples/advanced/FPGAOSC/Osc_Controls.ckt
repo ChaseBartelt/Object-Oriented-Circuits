@@ -1,0 +1,49 @@
+include("Osc.ckt");
+
+// One voice whose settings are all live inputs. In Logic simulation, click an
+// input and type a value; the waveform changes on the next 48 kHz tick.
+//   NOTE         MIDI note 0..127: 60 middle C, 69 A4 (440 Hz)
+//   PITCH_HZ     0..24000; any value but 0 overrides NOTE
+//   SHAPE        0 sine, 1 triangle, 2 saw, 3 pulse, 4 stair, 5 rectified, 6 falling saw, 7 silent
+//   WIDTH        pulse width in 256ths; 128 is a square wave
+//   LEVEL        0 silent .. 255 full (starts at 0: set it to hear anything)
+//   MOD_HZ       a second, sine oscillator used for FM and sync
+//   FM_DEPTH_HZ  how far MOD swings the pitch, in Hz (0 = no FM)
+//   SYNC_ON      1 restarts the voice each time MOD completes a cycle (hard sync)
+chip ControlledVoice(clk, reset, note, pitch_hz, shape, width, level, mod_hz, fm_depth_hz, sync_on, audio) {
+    clk, reset, sync_on = input;
+    pitch_hz[16], mod_hz[16], fm_depth_hz[16] = input;
+    note[7] = input;
+    shape[3] = input;
+    width[8], level[8] = input;
+    audio[16] = output;
+    const SINE[3] = 0;
+    const HALF[8] = 128;
+    const FULL[8] = 255;
+    const FREE = 0;
+    tick, mod_wrap, voice_wrap, restart = wire;
+    mod_step[32], hz_step[32], note_step[32], voice_step[32] = wire;
+    mod_phase[32], voice_phase[32] = wire;
+    modulator[16] = wire;
+
+    OscTick48k(clk, reset, tick);
+
+    OscHz48k(mod_hz, mod_step);
+    Osc(clk, tick, reset, FREE, mod_step, SINE, HALF, FULL, modulator, mod_phase, mod_wrap);
+
+    OscHz48k(pitch_hz, hz_step);
+    OscNote48k(note, note_step);
+    base_step[32] = pitch_hz == 0 ? note_step : hz_step;
+    OscFM48k(base_step, modulator, fm_depth_hz, voice_step);
+    restart = sync_on && mod_wrap;
+    Osc(clk, tick, reset, restart, voice_step, shape, width, level, audio, voice_phase, voice_wrap);
+}
+
+main {
+    MAX10_CLK1_50, RESET, SYNC_ON = input;
+    PITCH_HZ[16], MOD_HZ[16], FM_DEPTH_HZ[16] = input;
+    NOTE[7], SHAPE[3] = input;
+    WIDTH[8], LEVEL[8] = input;
+    AUDIO[16] = output;
+    ControlledVoice(MAX10_CLK1_50, RESET, NOTE, PITCH_HZ, SHAPE, WIDTH, LEVEL, MOD_HZ, FM_DEPTH_HZ, SYNC_ON, AUDIO);
+}

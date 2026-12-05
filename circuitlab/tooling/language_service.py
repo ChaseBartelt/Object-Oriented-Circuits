@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import sys
 
-from circuitlab.exporters.verilog import compile_chips
+from circuitlab.exporters.verilog import check_chips
 from circuitlab.language.comments import mask_comments
 from circuitlab.language.compiler import compile_circuit
 from circuitlab.language.gates import GATE_HELP, gate_signature
@@ -263,7 +263,7 @@ def check(editor):
     try:
         session = CircuitSession(path=editor.path, source=editor.source, read_source=editor.read)
         if session.is_digital():
-            compile_chips(editor.source, path=editor.path, read_source=editor.read)
+            check_chips(editor.source, path=editor.path, read_source=editor.read)
         else:
             compile_circuit(editor.source, path=editor.path, read_source=editor.read)
         problems = []

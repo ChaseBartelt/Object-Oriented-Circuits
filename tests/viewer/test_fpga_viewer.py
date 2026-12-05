@@ -83,6 +83,7 @@ class FpgaViewerTest(unittest.TestCase):
         )
         self.settings_patch.start()
         self.dialog = FpgaDialog(None, lambda: tuple(self.document), build_dir=self.root / "builds")
+        self.dialog.backend.setCurrentIndex(self.dialog.backend.findData("quartus"))
         self.dialog._tools = Mock(return_value=self.root / "fake-quartus")
 
     def tearDown(self):
