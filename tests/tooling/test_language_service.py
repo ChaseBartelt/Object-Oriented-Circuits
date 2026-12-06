@@ -45,6 +45,19 @@ class LanguageServiceTest(unittest.TestCase):
         self.assertEqual(issue["range"]["start"]["line"], source.split("\n").index(call))
         self.assertIn("different width", issue["message"])
 
+    def test_adc_documents_check_each_half_and_their_links(self):
+        path = ROOT / "examples/advanced/FPGAOSC/Osc_Knobs.ckt"
+        source = path.read_text(encoding="utf-8")
+        self.assertEqual(self.request(source, file=path)["diagnostics"], [])
+        row = "adc(level_knob, LEVEL, 0V, 3.3V);"
+        line = source[:source.index(row)].count("\n")
+        for broken, message in ((row.replace("level_knob", "levle_knob"), "no wire named levle_knob"),
+                                (row.replace("LEVEL,", "AUDIO,"), "AUDIO is not an input")):
+            with self.subTest(message=message):
+                issue, = self.request(source.replace(row, broken), file=path)["diagnostics"]
+                self.assertIn(message, issue["message"])
+                self.assertEqual(issue["range"]["start"]["line"], line)
+
     def test_digital_width_pin_and_expression_errors_come_from_real_compiler(self):
         sources = [
             'chip Bad(a,y) { a = input; y[0] = output; y = a; }',

@@ -2738,13 +2738,21 @@ class ScopeSidebar(QSplitter):
         self._sync_minimum()
         layout.addWidget(self.scope, 1)
         layout.addWidget(self.empty, 1)
+        # A second panel, right of the scope's: the logic simulation of a file
+        # whose chips this schematic draws (ViewerWindow.dock_logic).
+        self.logic_panel = QWidget()
+        logic = QVBoxLayout(self.logic_panel)
+        logic.setContentsMargins(4, 4, 4, 4)
         self.addWidget(schematic)
         self.addWidget(self.panel)
+        self.addWidget(self.logic_panel)
         self.setChildrenCollapsible(False)
         self.setStretchFactor(0, 3)
         self.setStretchFactor(1, 1)
-        self.setSizes([750, 330])
+        self.setStretchFactor(2, 2)
+        self.setSizes([750, 330, 0])
         self.panel.hide()
+        self.logic_panel.hide()
 
     def _sync_minimum(self):
         """Panel minimum = the scope's control-row minimum plus the panel margins."""
@@ -2760,6 +2768,15 @@ class ScopeSidebar(QSplitter):
         self.panel.setVisible(opened)
         if opened:
             self._sync_minimum()
+
+    def set_logic_open(self, opened):
+        self.logic_panel.setVisible(opened)
+        sizes = self.sizes()
+        if opened and self.isVisible() and sizes[2] < 420:
+            # Waveforms read better wide: take about 45% from the schematic.
+            total = sum(sizes)
+            side = max(420, round(total * .45))
+            self.setSizes([max(240, total - side - sizes[1]), sizes[1], side])
 
 
 class ScopeToggle(QToolButton):

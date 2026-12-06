@@ -16,7 +16,7 @@ from circuitlab.layout.geometry import Layout, rotate_point, symbol_pins
 from circuitlab.layout.persistence import pack_layout
 from circuitlab.math.analysis import solve_input
 from circuitlab.viewer.schematic import SchematicView, point
-from circuitlab.viewer.widgets import probe_text
+from circuitlab.viewer.widgets import Results, probe_text
 
 
 class PotentiometerViewerTest(unittest.TestCase):
@@ -31,9 +31,10 @@ class PotentiometerViewerTest(unittest.TestCase):
         self.view = SchematicView()
         self.addCleanup(self.view.deleteLater)
 
-    def test_arrow_tracks_position_and_all_external_leads_stay_fixed(self):
+    def test_arrow_points_straight_at_the_track_and_external_leads_stay_fixed(self):
         a, b = (0, 0), (4, 0)
         self.view.pin_grid = .25
+        drawn = []
         for position in (0, .25, .5, 1):
             with self.subTest(position=position):
                 part = replace(self.part, position=position)
@@ -43,11 +44,22 @@ class PotentiometerViewerTest(unittest.TestCase):
                 pins = dict(symbol_pins(part, a, b, '+', grid=.25))
                 self.assertEqual(paths[0][0], pins['high'])
                 self.assertEqual(paths[2][-1], pins['low'])
-                self.assertEqual(paths[3][0], pins['tap'])
-                tip = paths[3][-1]
-                self.assertAlmostEqual(tip[1], -.6 + 1.2 * position)
+                # Like a resistor: the leads and the track stand straight
+                # between the high and low pins, with no bent tails.
+                for path in paths[:3]:
+                    self.assertTrue(all(abs(x - pins['high'][0]) <= .23 for x, _ in path))
+                self.assertEqual({path[0][0] for path in (paths[0], paths[2][::-1])}, {pins['high'][0]})
+                self.assertEqual(len(paths[0]), 2)
+                self.assertEqual(len(paths[2]), 2)
+                # One straight lead from the wiper pin to the arrow's tip, level with it.
+                (start, tip), = [paths[3]]
+                self.assertEqual(start, pins['tap'])
+                self.assertEqual(tip[1], start[1])
                 self.assertEqual(paths[4][1], tip)
-                self.assertLess(tip[0], paths[3][-2][0])
+                self.assertLess(tip[0], start[0])
+                drawn.append(paths)
+        # The caption shows the position; the drawing is the same at every one.
+        self.assertTrue(all(paths == drawn[0] for paths in drawn))
 
     def test_native_symbol_and_hit_area_rotate_with_all_three_terminals(self):
         for turns in range(4):
@@ -67,6 +79,22 @@ class PotentiometerViewerTest(unittest.TestCase):
                     rotated = point(rotate_point(pin, a, b, turns))
                     self.assertTrue(handles[0].contains(handles[0].mapFromScene(rotated)))
                 self.assertFalse(any(item.data(0) == 'hood' for item in self.view.scene().items()))
+
+    def test_results_rewrite_changed_values_in_place_while_a_pot_moves(self):
+        results = Results()
+        self.addCleanup(results.deleteLater)
+        results.update_rows([('V(tap)', 'v', '1 V'), ('I(P1)', 'i', '2 mA')])
+        kept = results.table.item(0, 0), results.table.item(1, 2)
+        results.update_rows([('V(tap)', 'v', '1.5 V'), ('I(P1)', 'i', '2 mA')])
+        self.assertEqual((results.table.item(0, 0), results.table.item(1, 2)), kept)
+        self.assertEqual(results.table.item(0, 2).text(), '1.5 V')
+        self.assertEqual(results.table.item(0, 2).toolTip(), '1.5 V')
+        # Different quantities, or a search, rebuild the table.
+        results.update_rows([('V(out)', 'v', '3 V')])
+        self.assertEqual(results.table.rowCount(), 1)
+        self.assertEqual(results.table.item(0, 0).text(), 'V(out)')
+        results.search.setText('nothing')
+        self.assertEqual(results.table.rowCount(), 0)
 
     def test_loaded_potentiometer_probe_names_each_terminal_current(self):
         result = solve_input('V1(7) between(high,0);\nP1(200,25%) between(high,tap,0);\n'

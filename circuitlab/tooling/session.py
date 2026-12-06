@@ -15,6 +15,7 @@ from circuitlab.language.comments import mask_comments
 from circuitlab.language.compiler import compile_circuit
 from circuitlab.language.digital_structure import digital_library_interfaces
 from circuitlab.language.linked import CHIP_LIBRARY, imported_definitions, includes_files, read_includes
+from circuitlab.language.mixed import check_links, draw_design, split_mixed
 from circuitlab.language.syntax import INCLUDE, MAIN, SECTION, has_chip, source_rows
 from circuitlab.math.analysis import Diagnostic, analyze, diagnostics
 from circuitlab.model.graph import Circuit, CircuitError, MethodInstance
@@ -50,6 +51,7 @@ class CircuitSession:
     preview_only: bool = False
     interface_preview: bool = False
     digital_design: DigitalDesign | None = field(default=None, init=False, repr=False)
+    _mixed: tuple = field(default=(None, None), init=False, repr=False)  # (revision, MixedSource or None)
 
     @property
     def pins(self):
@@ -92,8 +94,28 @@ class CircuitSession:
             read_source=self.read_linked_source,
         )
 
+    def mixed_source(self):
+        """The electrical and digital halves when adc rows link them, else None."""
+        revision, mixed = self._mixed
+        if revision != (self.revision, self.source):
+            mixed = split_mixed(self.source, self.path, self.read_linked_source)
+            self._mixed = (self.revision, self.source), mixed
+        return mixed
+
+    @property
+    def digital_source(self):
+        """The text the digital design compiles from (a mixed document's digital half)."""
+        mixed = self.mixed_source()
+        return self.source if mixed is None else mixed.digital
+
     def is_digital(self):
-        """Recognize a digital entry, including an entry made only of includes."""
+        """Recognize a digital entry, including an entry made only of includes.
+
+        A mixed document (with adc rows) is electrical first: its digital half
+        runs beside the electrical circuit (see mixed_source).
+        """
+        if self.mixed_source() is not None:
+            return False
         if has_chip(self.source):
             return True
         rows = list(source_rows(self.source))
@@ -158,6 +180,21 @@ class CircuitSession:
                 ],
             )
             self.drawing.named_wires.update(named_wires)
+        elif (mixed := self.mixed_source()) is not None:
+            # The electrical parts with the digital design's chips, linked
+            # inputs wired to their electrical wires (language.mixed).
+            drawing = self.build_circuit(mode, render_only=True, source=mixed.electrical)
+            if self.digital_design is None:
+                # Render without a solve; compile reports the digital half's errors.
+                try:
+                    self.digital_design = compile_digital_design(
+                        mixed.digital, path=self.path, read_source=self.read_linked_source,
+                    )
+                except CircuitError:
+                    pass
+            if self.digital_design is not None:
+                draw_design(drawing, mixed, self.digital_design, self.path)
+            self.drawing = drawing
         else:
             self.digital_design = None
             preview = self.library_preview()
@@ -176,16 +213,28 @@ class CircuitSession:
         if not mask_comments(self.source).strip():
             return
         try:
-            self.preview_only = self.is_digital() or bool(self.library_preview())
+            mixed = self.mixed_source()
+            self.preview_only = mixed is None and (self.is_digital() or bool(self.library_preview()))
         except CircuitError as error:
             self.issues = [issue_for(error)]
             return
+        electrical = self.source if mixed is None else mixed.electrical
         if solve and not self.preview_only:
             try:
-                self.solution = analyze(self.build_circuit(mode))
-                self.issues = diagnostics(self.source, self.solution)
+                self.solution = analyze(self.build_circuit(mode, source=electrical))
+                self.issues = diagnostics(electrical, self.solution)
             except CircuitError as error:
                 self.issues = [issue_for(error)]
+        if mixed is not None:
+            # The digital half runs in Logic simulation; adc rows set its inputs
+            # from the electrical solution (circuitlab.language.mixed).
+            try:
+                self.digital_design = compile_digital_design(
+                    mixed.digital, path=self.path, read_source=self.read_linked_source,
+                )
+                check_links(mixed, self.digital_design, None if self.solution is None else self.solution.circuit)
+            except CircuitError as error:
+                self.issues.append(issue_for(error))
         try:
             self.render("dc" if self.preview_only else mode)
         except CircuitError as error:

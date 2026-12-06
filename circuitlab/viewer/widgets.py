@@ -74,10 +74,11 @@ def grid_button(view, layout, *, alignment_layout=None):
 class SchematicHeader(QWidget):
     """Fill the tab row with schematic tools and the persistent scope toggle."""
 
-    def __init__(self, tabs, scope_toggle):
+    def __init__(self, tabs, scope_toggle, toggles=()):
         super().__init__(tabs)
         self.tabs = tabs
         self.scope_toggle = scope_toggle
+        self.toggles = tuple(toggles)  # other side-panel toggles, left of the scope's
         self.tools = QWidget()
         self.tools.setStyleSheet("""
             QPushButton { padding: 3px 6px; }
@@ -104,6 +105,8 @@ class SchematicHeader(QWidget):
         row.setSpacing(6)
         row.addWidget(self.tools)
         row.addStretch()
+        for toggle in self.toggles:
+            row.addWidget(toggle)
         row.addWidget(scope_toggle)
         tabs.setCornerWidget(self, Qt.Corner.TopRightCorner)
         tabs.currentChanged.connect(self.show_tools)
@@ -113,6 +116,8 @@ class SchematicHeader(QWidget):
         # Keep the editor/preview split stable as the user switches between pages.
         width = self.scope_toggle.sizeHint().width() + self.primary.sizeHint().width()
         width += self.more.sizeHint().width() + self.layout().spacing() + self.tools.layout().spacing()
+        width += sum(toggle.sizeHint().width() + self.layout().spacing()
+                     for toggle in self.toggles if not toggle.isHidden())
         return QSize(width, self.scope_toggle.sizeHint().height())
 
     def sizeHint(self):
@@ -341,6 +346,7 @@ class Results(QWidget):
     def __init__(self):
         super().__init__()
         self.rows = []
+        self._shown = None  # the rows the table holds now
         layout = QVBoxLayout(self)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search quantities")
@@ -365,6 +371,21 @@ class Results(QWidget):
     def filter(self):
         query = search_text(self.search.text())
         visible = [row for row in self.rows if query in search_text(row[0])]
+        shown = self._shown
+        if shown is not None and len(shown) == len(visible) and all(
+                old[0] == new[0] for old, new in zip(shown, visible)):
+            # Same quantities (a potentiometer drag re-solves every frame):
+            # rewrite only the cells whose text changed instead of rebuilding.
+            for i, (old, new) in enumerate(zip(shown, visible)):
+                for j, value in enumerate(new):
+                    if j >= len(old) or old[j] != value:
+                        item = self.table.item(i, j)
+                        if item is not None:
+                            item.setText(value)
+                            item.setToolTip(value)
+            self._shown = visible
+            return
+        self._shown = visible
         self.table.clearContents()
         self.table.setRowCount(len(visible))
         for i, row in enumerate(visible):

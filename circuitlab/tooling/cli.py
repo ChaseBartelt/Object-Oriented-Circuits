@@ -9,9 +9,10 @@ from pathlib import Path
 
 from circuitlab.math.analysis import analyze, diagnostics
 from circuitlab.language.compiler import compile_circuit
+from circuitlab.language.mixed import check_links
 from circuitlab.model.graph import CircuitError
 from circuitlab.math.report import result_rows
-from circuitlab.exporters.verilog import check_chips
+from circuitlab.exporters.verilog import check_chips, compile_digital_design
 from circuitlab.tooling.session import CircuitSession, issue_for
 
 # Editors may capture terminal output using the Windows code page.
@@ -48,16 +49,23 @@ def main(argv=None):
         return 1
 
     try:
-        if CircuitSession(path=path, source=source).is_digital():
+        session = CircuitSession(path=path, source=source)
+        mixed = session.mixed_source()
+        if mixed is None and session.is_digital():
             if args.command == "solve":
                 raise CircuitError("Digital chips use the Verilog compiler. Run check to validate this file.")
             check_chips(source, path=path)
             print("Check passed (digital chip).")
             return 0
 
-        circuit = compile_circuit(source, args.mode, path=path)
+        # adc rows: solve the electrical half; the digital half must compile
+        # and each link must join a wire to an input (language.mixed).
+        electrical = source if mixed is None else mixed.electrical
+        circuit = compile_circuit(electrical, args.mode, path=path)
+        if mixed is not None:
+            check_links(mixed, compile_digital_design(mixed.digital, path=path), circuit)
         if args.command == "check":
-            print(f"Check passed ({circuit.mode.upper()}).")
+            print(f"Check passed ({circuit.mode.upper()}{' and digital' if mixed else ''}).")
             return 0
 
         result = analyze(circuit)
@@ -67,7 +75,7 @@ def main(argv=None):
         return 1
 
     failed = False
-    for issue in diagnostics(source, result):
+    for issue in diagnostics(electrical, result):
         _diagnostic(issue.path or path, issue.severity, issue.message, issue.line)
         failed |= issue.severity == "error"
     print(f"Results ({result.circuit.mode.upper()})")

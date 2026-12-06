@@ -1,0 +1,41 @@
+include("Osc.ckt");
+
+// Three potentiometers on the schematic play the oscillator. Each adc line
+// reads a wire's DC voltage, 0 V to 3.3 V, into a digital input, like knobs
+// wired to an ADC. Press Run under Waveforms, then turn a pot (double-click
+// it on the schematic, or use its slider under the inputs): AUDIO follows on
+// the next 48 kHz tick.
+V1(3.3V) between(vcc, 0);
+Ppitch(10k, 30%) between(vcc, pitch_knob, 0);
+Pshape(10k, 0%) between(vcc, shape_knob, 0);
+Plevel(10k, 75%) between(vcc, level_knob, 0);
+
+adc(pitch_knob, PITCH_KNOB, 0V, 3.3V);  // 12 bits, 0..4095, like the MAX 10's ADC
+adc(shape_knob, SHAPE, 0V, 3.3V);       // 3 bits: 0 sine .. 7 silent across the travel
+adc(level_knob, LEVEL, 0V, 3.3V);       // 8 bits: 0 silent .. 255 full
+
+// The knob's 4096 counts span 50 Hz to about 2,050 Hz.
+chip KnobVoice(clk, reset, knob, shape, level, audio) {
+    clk, reset = input;
+    knob[12] = input;
+    shape[3] = input;
+    level[8] = input;
+    audio[16] = output;
+    const HALF[8] = 128;
+    const FREE = 0;
+    tick, wrap = wire;
+    step[32], phase[32] = wire;
+    hz[16] = 50 + (knob * 2000 >> 12);
+    OscTick48k(clk, reset, tick);
+    OscHz48k(hz, step);
+    Osc(clk, tick, reset, FREE, step, shape, HALF, level, audio, phase, wrap);
+}
+
+main {
+    MAX10_CLK1_50, RESET = input;
+    PITCH_KNOB[12] = input;
+    SHAPE[3] = input;
+    LEVEL[8] = input;
+    AUDIO[16] = output;
+    KnobVoice(MAX10_CLK1_50, RESET, PITCH_KNOB, SHAPE, LEVEL, AUDIO);
+}

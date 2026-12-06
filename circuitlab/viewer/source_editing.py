@@ -46,7 +46,9 @@ class SourceTools:
         self.position_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='potentiometer')
         window.destroyed.connect(lambda: self.position_worker.shutdown(wait=False, cancel_futures=True))
         self.position_timer = QTimer(window)
-        self.position_timer.setInterval(80)
+        # One preview frame: show the newest finished solve and start the
+        # next, so a drag tracks the slider (and the inputs adc rows feed).
+        self.position_timer.setInterval(30)
         self.position_timer.timeout.connect(self.preview_position)
         self.view.undo_handler = self.undo
         # Include the editing toolbar while keeping the legacy text editor's own undo.
@@ -123,7 +125,7 @@ class SourceTools:
             self.position_edit = dict(name=name, circuit=circuit, solution=self.window.solution,
                                       context=(circuit, root, source, reader), path=path, before=before,
                                       resistance=(match['value'] or '').split(',', 1)[0].strip(), names=names,
-                                      initial=round(part.position * 100), percent=round(part.position * 100),
+                                      initial=round(part.position * 100, 1), percent=round(part.position * 100, 1),
                                       identity=self.current_identity(), drawn=None)
             self.view.show_position_control(name, part.position)
         except (ValueError, OSError, CircuitError, StopIteration) as error:
@@ -147,6 +149,9 @@ class SourceTools:
         else:
             self.window.session.solution = result
             self.window.update_results()
+        # adc rows: a dragged pot moves the digital inputs it feeds, live.
+        if hasattr(self.window, 'apply_links'):
+            self.window.apply_links(result)
 
     def preview_scope(self, circuit):
         if self.window.scope.circuit is not circuit:
@@ -172,7 +177,8 @@ class SourceTools:
         if self.current_identity() != edit['identity']:
             self.cancel_position(restore=False)
             return
-        percent = max(0, min(100, int(percent)))
+        # Tenths of a percent: the Logic simulation knob slider is that fine.
+        percent = max(0.0, min(100.0, round(float(percent), 1)))
         if percent != edit['percent']:
             edit['percent'] = percent
             self.position_generation += 1
@@ -189,7 +195,7 @@ class SourceTools:
             current = source if edit['path'] == root else reader(edit['path'])
             if current != edit['before']:
                 raise ValueError('The source changed. Reload before adjusting this potentiometer.')
-            plan = edit_value(circuit, name, f"{edit['resistance']},{percent}%", root, source, reader)
+            plan = edit_value(circuit, name, f"{edit['resistance']},{percent:g}%", root, source, reader)
             self.position_reopen = name
             self.apply(plan)
             if not self.pending:
@@ -229,16 +235,18 @@ class SourceTools:
                     self.view.position_reading.setText(str(error))
                     self.window.status.setText(str(error))
             else:
-                if owner == generation:
-                    self.set_preview_solution(result)
-                    part = next(part for part in edit['preview'].components if part.name == edit['name'])
-                    network = result.network
-                    if network is not None and part.wiper in network.nodes:
-                        voltage = network.voltage[network.nodes.index(part.wiper)]
-                        reading = ('Wiper: ' + format_value(voltage, 'V') if result.circuit.mode == 'dc' else
-                                   f"Wiper: {format_value(abs(voltage), 'V')} RMS, phase {degrees(phase(voltage)):.3g}°")
-                        self.view.position_reading.setText(reading)
-                        self.window.status.setText(f"{part.name} · {edit['percent']}% · {reading} (preview)")
+                # Show every finished solve, even one a newer position has
+                # passed: during a drag each lands after the slider moved on,
+                # and dropping those froze the readings until the drag paused.
+                self.set_preview_solution(result)
+                part = next((part for part in result.circuit.components if part.name == edit['name']), None)
+                network = result.network
+                if part is not None and network is not None and part.wiper in network.nodes:
+                    voltage = network.voltage[network.nodes.index(part.wiper)]
+                    reading = ('Wiper: ' + format_value(voltage, 'V') if result.circuit.mode == 'dc' else
+                               f"Wiper: {format_value(abs(voltage), 'V')} RMS, phase {degrees(phase(voltage)):.3g}°")
+                    self.view.position_reading.setText(reading)
+                    self.window.status.setText(f"{part.name} · {part.position * 100:.3g}% · {reading} (preview)")
         if self.position_future is None and self.position_submitted != generation:
             self.position_submitted = generation
             self.position_future = generation, self.position_worker.submit(analyze, edit['preview'])

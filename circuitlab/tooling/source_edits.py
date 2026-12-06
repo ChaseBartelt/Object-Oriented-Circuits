@@ -10,6 +10,7 @@ from circuitlab.model.diode import DIODE_NAME
 from circuitlab.language.diodes import parse_diode
 from circuitlab.language.comments import mask_comments
 from circuitlab.language.compiler import compile_circuit
+from circuitlab.language.mixed import split_mixed
 from circuitlab.math.numbers import scalar
 from circuitlab.language.syntax import UNITS, parse_potentiometer
 
@@ -79,6 +80,14 @@ def _value_span(match):
 
 # Replace only the value span, then recompile the proposed source with its include reader.
 # The returned plan remains reversible and has not written a file yet.
+def _check_compiles(source, mode, root, read_source):
+    """Refuse an edit that leaves the circuit unable to compile. A mixed
+    document (with adc rows) is checked by its electrical half."""
+    mixed = split_mixed(source, Path(root), read_source)
+    compile_circuit(source if mixed is None else mixed.electrical, mode=mode,
+                    render_only=True, path=Path(root), read_source=read_source)
+
+
 def edit_value(circuit, name, value, root, source, read_source):
     part = next(p for p in circuit.components if p.name == name)
     if part.kind not in {'R', 'C', 'L', 'Z', 'P', 'D'}:
@@ -116,8 +125,7 @@ def edit_value(circuit, name, value, root, source, read_source):
     after = before[:offset+start] + replacement + before[offset+end:]
     def reader(filename):
         return after if Path(filename).resolve() == path else read_source(filename)
-    compile_circuit(after if path == Path(root).resolve() else source, mode=circuit.mode,
-                    render_only=True, path=Path(root), read_source=reader)
+    _check_compiles(after if path == Path(root).resolve() else source, circuit.mode, root, reader)
     return SourceEdit(path, before, after, f'Change {match["name"]} value')
 
 
@@ -143,6 +151,5 @@ def edit_switch(circuit, name, closed, root, source, read_source):
     def reader(filename):
         return after if Path(filename).resolve() == path else read_source(filename)
 
-    compile_circuit(after if path == Path(root).resolve() else source, mode=circuit.mode,
-                    render_only=True, path=Path(root), read_source=reader)
+    _check_compiles(after if path == Path(root).resolve() else source, circuit.mode, root, reader)
     return SourceEdit(path, before, after, f'{"Close" if closed else "Open"} {match["name"]}')

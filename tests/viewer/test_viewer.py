@@ -501,21 +501,27 @@ window.close()
         self.assertTrue(self.window.open_path(self.path))
         self.assertFalse(self.window.session.issues)
         self.assertIsNotNone(self.window.digital.simulation)
-        self.assertTrue(self.window.views.isTabVisible(self.window.digital_tab))
+        self.assertTrue(self.window.logic_available)
         return source
 
-    def test_logic_tab_hides_the_oscilloscope_button_and_waveforms_open_beside(self):
+    def test_waveforms_open_beside_the_schematic_next_to_the_oscilloscope(self):
         self.open_logic_playground()
         window = self.window
-        window.views.setCurrentIndex(window.digital_tab)
         self.app.processEvents()
-        self.assertFalse(window.scope_toggle.isVisible())
+        self.assertEqual([window.views.tabText(index) for index in range(window.views.count())],
+                         ['Schematic', 'Results'])
+        self.assertTrue(window.scope_toggle.isVisible() and window.logic_toggle.isVisible())
+        self.assertLess(window.logic_toggle.x(), window.scope_toggle.x())
         digital = window.digital
-        self.assertTrue(digital.wave_panel.isVisible())  # waveforms start open, beside the schematic
-        self.assertGreater(digital.wave_panel.x(), digital.tabs.x() + digital.tabs.width() - 1)
-        window.views.setCurrentIndex(0)
-        self.app.processEvents()
-        self.assertTrue(window.scope_toggle.isVisible())
+        # The panel waits for the button: Run, inputs and waveforms, without
+        # its own schematic page (the main schematic draws the chips).
+        self.assertFalse(window.logic_toggle.isChecked() or digital.isVisible())
+        window.logic_toggle.click()
+        self.assertTrue(digital.isVisible() and digital.wave_panel.isVisible())
+        self.assertFalse(digital.tabs.isVisible())
+        self.assertGreater(window.scope_sidebar.logic_panel.x(), window.schematic.x() + window.schematic.width() - 1)
+        window.logic_toggle.click()
+        self.assertFalse(digital.isVisible())
 
     def test_large_digital_preview_keeps_events_running_and_discards_old_results(self):
         source = "chip invert(a,y) { a = input; y = output; y = !a; }\n"
@@ -546,7 +552,7 @@ window.close()
             future.result(timeout=5)
             self.app.processEvents()
             self.assertEqual(window.path, other)
-            self.assertFalse(window.views.isTabVisible(window.digital_tab))
+            self.assertFalse(window.logic_available)
         self.assertTrue(window.open_path(self.path))
         deadline = perf_counter() + 5
         while window._preview_job is not None and perf_counter() < deadline:
@@ -615,10 +621,10 @@ window.close()
         self.assertFalse(self.window.placement_dirty)
         self.assertFalse(self.window.source_tools.value_changes)
 
-    def test_digital_source_refresh_resets_state_and_keeps_selected_tab(self):
+    def test_digital_source_refresh_resets_state_and_keeps_the_panel_state(self):
         source = self.open_logic_playground()
         digital = self.window.digital
-        self.window.views.setCurrentWidget(digital)
+        self.window.logic_toggle.click()  # open the Waveforms panel
         digital.set_input('a', 1)
         digital.step()
         original = digital.simulation
@@ -631,7 +637,7 @@ window.close()
         self.assertEqual(digital.simulation.cycles, 0)
         self.assertEqual(digital.simulation.values['counter'], 3)
         self.assertEqual(digital.simulation.values['a'], 0)
-        self.assertIs(self.window.views.currentWidget(), digital)
+        self.assertTrue(self.window.logic_toggle.isChecked())
         self.assertTrue(all(cycle == 0 for cycle, _ in digital.waveform.history))
 
     def test_assembled_bus_schematic_keeps_numeric_nets_out_of_scalar_color_overlay(self):
@@ -668,7 +674,7 @@ window.close()
                 self.assertEqual(list(digital.waveform.history), [])
                 self.assertEqual(self.window.schematic.logic_values, {})
                 if source == DIVIDER:
-                    self.assertFalse(self.window.views.isTabVisible(self.window.digital_tab))
+                    self.assertFalse(self.window.logic_available)
                     self.assertIsNotNone(self.window.solution)
                 else:
                     self.assertTrue(self.window.session.issues)
@@ -684,7 +690,7 @@ window.close()
         self.assertTrue(self.window.schematic.layout.symbols)
         self.assertIsNone(self.window.digital.simulation)
         self.assertFalse(self.window.digital.timer.isActive())
-        self.assertFalse(self.window.views.isTabVisible(self.window.digital_tab))
+        self.assertFalse(self.window.logic_available)
         self.assertIn("interface preview", self.window.status.text())
         self.assertIn("main", self.window.status.text())
 
@@ -704,7 +710,7 @@ window.close()
         self.assertIsNone(self.window._preview_job)
         self.assertTrue(self.window.session.interface_preview)
         self.assertFalse(self.window.session.issues)
-        self.assertFalse(self.window.views.isTabVisible(self.window.digital_tab))
+        self.assertFalse(self.window.logic_available)
         self.assertTrue(self.window.schematic.layout.symbols)
         self.assertIn("interface preview", self.window.status.text())
 
@@ -723,7 +729,7 @@ window.close()
         self.assertIsNone(self.window._preview_job)
         self.assertFalse(self.window.session.issues)
         self.assertFalse(self.window.session.interface_preview)
-        self.assertTrue(self.window.views.isTabVisible(self.window.digital_tab))
+        self.assertTrue(self.window.logic_available)
         sim = self.window.digital.simulation
         self.assertIsNotNone(sim)
         self.assertEqual(sim.values["y"], 1)
@@ -738,26 +744,21 @@ window.close()
         self.assertTrue(self.window.close())
         self.assertFalse(digital.timer.isActive())
 
-    def test_logic_tab_hides_diagnostics_and_other_tabs_restore_them(self):
+    def test_diagnostics_stay_visible_beside_the_waveforms_panel(self):
         self.open_logic_playground()
         self.assertTrue(self.window.issues.isVisible())
-        self.window.views.setCurrentWidget(self.window.digital)
-        self.assertTrue(self.window.issues.isHidden())
-        self.window.views.setCurrentWidget(self.window.results)
-        self.assertTrue(self.window.issues.isVisible())
-        self.window.views.setCurrentWidget(self.window.digital)
+        self.window.logic_toggle.click()
+        self.assertTrue(self.window.scope_sidebar.logic_panel.isVisible())
         self.path.write_text('chip broken(a,y) { a=input; y=output; y=missing; }', encoding='utf-8')
         self.assertTrue(self.window.open_path(self.path))
-        self.assertIs(self.window.views.currentWidget(), self.window.digital)
-        self.assertTrue(self.window.issues.isHidden())
-        self.assertIn('missing', self.window.digital.status.text())
-        self.window.views.setCurrentIndex(0)
+        self.assertTrue(self.window.logic_available)
         self.assertTrue(self.window.issues.isVisible())
         self.assertIn('missing', self.window.issues.item(0).text())
-        self.window.views.setCurrentWidget(self.window.digital)
+        self.assertIn('missing', self.window.digital.status.text())
         self.path.write_text(DIVIDER, encoding='utf-8')
         self.assertTrue(self.window.open_path(self.path))
-        self.assertFalse(self.window.views.isTabVisible(self.window.digital_tab))
+        self.assertFalse(self.window.logic_available)
+        self.assertFalse(self.window.scope_sidebar.logic_panel.isVisible())
         self.assertTrue(self.window.issues.isVisible())
 
     def test_included_chip_export_restores_saved_collapsed_child_layout(self):

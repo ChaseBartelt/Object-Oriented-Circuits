@@ -7,15 +7,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
-    QListWidgetItem, QMainWindow, QMessageBox, QTabWidget,
+    QListWidgetItem, QMainWindow, QMessageBox, QTabWidget, QToolButton,
     QVBoxLayout, QWidget,
 )
 
 from circuitlab.exporters.ltspice import export_hierarchy, export_schematic
 from circuitlab.language.linked import CHIP_LIBRARY
+from circuitlab.language.mixed import link_voltages
 from circuitlab.language.syntax import has_chip
 from circuitlab.layout.devices import DeviceLayouts
 from circuitlab.layout.hierarchy import hood_levels
@@ -103,10 +104,14 @@ class ViewerWindow(QMainWindow):
         self.views.addTab(self.results, "Results")
         self.digital = DigitalSimulator()
         self.digital.values_changed.connect(self.update_logic_colors)
+        self.digital.knob_turned.connect(self.turn_potentiometer)
         self.schematic.logic_input_requested.connect(self.digital.toggle_input)
         self.digital.port_view.placement_changed.connect(self.placement_changed)
-        self.digital_tab = self.views.addTab(self.digital, "Logic simulation")
-        self.views.setTabVisible(self.digital_tab, False)
+        # The logic simulation opens beside the schematic with the Waveforms
+        # button. The schematic draws the chips, so the panel shows only Run,
+        # the inputs and the waveforms, not its own Schematic and Signals pages.
+        self.digital.set_docked(True)
+        self.scope_sidebar.logic_panel.layout().addWidget(self.digital)
         self.issues = DiagnosticsList()
         self.issues.itemDoubleClicked.connect(self.select_diagnostic)
         panel.addWidget(self.issues)
@@ -124,15 +129,6 @@ class ViewerWindow(QMainWindow):
         self.mode.currentIndexChanged.connect(self.compile_source)
         self.update_title()
         self.show_issues([])
-        self.views.currentChanged.connect(self.update_diagnostics_visibility)
-        self.update_diagnostics_visibility()
-
-    def update_diagnostics_visibility(self, *_):
-        logic = self.views.currentWidget() is self.digital
-        self.issues.setVisible(not logic)
-        # The oscilloscope belongs to electrical circuits; the logic page has its
-        # own Waveforms panel, so the button would only be clutter there.
-        self.scope_toggle.setVisible(not logic)
 
     @property
     def path(self):
@@ -168,7 +164,19 @@ class ViewerWindow(QMainWindow):
         self.scope_sidebar = ScopeSidebar(self.schematic)
         self.scope = self.scope_sidebar.scope
         self.scope_toggle = ScopeToggle(self.views, self.scope_sidebar)
-        self.schematic_header = SchematicHeader(self.views, self.scope_toggle)
+        # Waveforms: a file with logic runs it beside the schematic that draws
+        # its chips (set_logic_available), left of the oscilloscope.
+        self.logic_toggle = QToolButton(self.views)
+        self.logic_toggle.setObjectName("scopeToggle")
+        self.logic_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        action = QAction("Waveforms", self.logic_toggle)
+        action.setCheckable(True)
+        action.setToolTip("Show or hide the logic simulation beside the schematic: Run, Step, the inputs "
+                          "(with a slider for each potentiometer an adc row reads) and the waveforms.")
+        action.toggled.connect(self.show_logic_panel)
+        self.logic_toggle.setDefaultAction(action)
+        self.logic_toggle.hide()
+        self.schematic_header = SchematicHeader(self.views, self.scope_toggle, (self.logic_toggle,))
         controls = self.schematic_header.primary
         self.wire_style = QComboBox()
         for label, mode, tip in (
@@ -299,19 +307,18 @@ class ViewerWindow(QMainWindow):
 
     # Refresh session results and diagnostics from the current accepted source revision.
     def compile_source(self, *, preserve_scope=False):
-        show_logic = self.views.currentWidget() is self.digital
         self._cancel_digital_preview()
         if getattr(self, "fpga_window", None):
             self.fpga_window.refresh_source()
         if not preserve_scope:
             self.scope_sidebar.set_circuit(None)
         self.schematic.clear(preserve_placement=True)
-        if self._queue_digital_preview(show_logic, preserve_scope):
+        if self._queue_digital_preview(preserve_scope):
             return
         self.session.compile(self.mode.currentData())
-        self._show_compilation(show_logic, preserve_scope)
+        self._show_compilation(preserve_scope)
 
-    def _show_compilation(self, show_logic, preserve_scope, *, layout=None, prepared=None):
+    def _show_compilation(self, preserve_scope, *, layout=None, prepared=None):
         self.update_results()
         if self.session.drawing is not None:
             try:
@@ -330,7 +337,7 @@ class ViewerWindow(QMainWindow):
             self.digital.set_prepared_source(
                 self.session.source, *prepared, design=self.session.digital_design,
             )
-            self.views.setTabVisible(self.digital_tab, True)
+            self.set_logic_available(True)
         self.pin_button.setChecked(False)
         self.schematic.set_pin_tool(False)
         self.show_issues(self.session.issues)
@@ -340,11 +347,16 @@ class ViewerWindow(QMainWindow):
             self.views.setCurrentIndex(0)
             self.status.setText("Chip interface preview. Include this file in a circuit with main to compile and simulate it.")
         elif self.session.preview_only:
-            self.views.setCurrentIndex(self.digital_tab if show_logic and self.views.isTabVisible(self.digital_tab) else 0)
+            self.views.setCurrentIndex(0)
             self.status.setText(
-                "Open Logic simulation to toggle inputs, step the clock, and inspect signals. "
-                "Wire colors: green = 1, gray = 0; blue = selected."
-                if self.views.isTabVisible(self.digital_tab) else "Schematic rendered."
+                "Run or Step under Waveforms, and click an input pin here to toggle it or another "
+                "signal to probe it. Wire colors: green = 1, gray = 0; blue = selected."
+                if self.logic_available else "Schematic rendered."
+            )
+        elif self.mixed_document() and self.solution and self.solution.network:
+            self.status.setText(
+                "adc wires set digital inputs. Press Run under Waveforms, then drag a potentiometer: "
+                "double-click it here, or use its slider under the inputs."
             )
         elif self.solution and self.solution.network:
             self.status.setText(
@@ -356,7 +368,7 @@ class ViewerWindow(QMainWindow):
         else:
             self.status.setText("Open a circuit from your IDE or File → Open.")
 
-    def _queue_digital_preview(self, show_logic, preserve_scope):
+    def _queue_digital_preview(self, preserve_scope):
         source = self.session.source
         # Keep small previews immediate. This threshold only schedules work.
         try:
@@ -369,7 +381,7 @@ class ViewerWindow(QMainWindow):
             prepare_digital_preview, source, mode, self.digital.selected_profile(),
             self.session.path, self.session.read_source,
         )
-        self._preview_job = future, self.session.revision, mode, show_logic, preserve_scope
+        self._preview_job = future, self.session.revision, mode, preserve_scope
         self.session.solution = None
         self.session.drawing = None
         self.session.issues = []
@@ -393,7 +405,7 @@ class ViewerWindow(QMainWindow):
     def _finish_digital_preview(self):
         if self._preview_job is None:
             return
-        future, revision, mode, show_logic, preserve_scope = self._preview_job
+        future, revision, mode, preserve_scope = self._preview_job
         if not future.done():
             return
         self._cancel_digital_preview()
@@ -412,13 +424,13 @@ class ViewerWindow(QMainWindow):
         self.session.interface_preview = session.interface_preview
         self.session.digital_design = session.digital_design
         self._show_compilation(
-            show_logic, preserve_scope, layout=layout if mode == self.schematic.layout_mode else None,
+            preserve_scope, layout=layout if mode == self.schematic.layout_mode else None,
             prepared=(sim, error),
         )
 
     def render_source(self):
         self._cancel_digital_preview()
-        if self._queue_digital_preview(False, False):
+        if self._queue_digital_preview(False):
             self.schematic.clear(preserve_placement=True)
             self.scope_sidebar.set_circuit(None)
             self.views.setCurrentIndex(0)
@@ -430,7 +442,7 @@ class ViewerWindow(QMainWindow):
             self.schematic.clear(preserve_placement=True)
             self.scope_sidebar.set_circuit(None)
             self.digital.set_source("")
-            self.views.setTabVisible(self.digital_tab, False)
+            self.set_logic_available(False)
             self.show_issues([issue_for(error)])
             self.status.setText(error.message)
             return False
@@ -454,8 +466,78 @@ class ViewerWindow(QMainWindow):
         if digital and design is None and self.session.issues:
             self.digital.set_prepared_source(self.session.source, None, self.session.issues[0].message)
         else:
-            self.digital.set_source(self.session.source if digital else "", design=design)
-        self.views.setTabVisible(self.digital_tab, digital)
+            # A mixed document's digital half keeps its simulation running
+            # through edits to the electrical half, such as a moved pot.
+            self.digital.set_source(self.session.digital_source if digital else "", design=design,
+                                    keep_running=self.mixed_document() is not None)
+        self.set_logic_available(digital)
+        self.apply_links()
+
+    @property
+    def logic_available(self):
+        return not self.logic_toggle.isHidden()
+
+    def set_logic_available(self, available):
+        """Show the Waveforms button while the file has logic to simulate. The
+        panel opens only when asked (the button, or probing a logic signal on
+        the schematic) and closes when the logic goes."""
+        if available == self.logic_available:
+            return
+        self.logic_toggle.setVisible(available)
+        if not available:
+            self.logic_toggle.defaultAction().setChecked(False)
+        self.schematic_header.updateGeometry()
+
+    def show_logic_panel(self, opened):
+        if opened:
+            self.views.setCurrentIndex(0)
+        self.scope_sidebar.set_logic_open(opened)
+
+    def mixed_document(self):
+        try:
+            return self.session.mixed_source()
+        except CircuitError:
+            return None
+
+    def apply_links(self, solution=None):
+        """Set the digital inputs that adc rows read from electrical wires.
+
+        solution defaults to the session's; a potentiometer drag passes its
+        preview solve, so a running digital design follows the slider.
+        """
+        mixed, sim = self.mixed_document(), self.digital.simulation
+        if mixed is None or sim is None:
+            self.digital.set_linked_inputs({})
+            return
+        solution = self.session.solution if solution is None else solution
+        voltages = link_voltages(mixed, solution)
+        # A potentiometer whose wiper is the linked wire, with its position
+        # (the preview's during a drag), so the input's slider can turn it.
+        wipers = {part.wiper: part for part in (solution.circuit.components if solution else ())
+                  if part.kind == "P" and part.wiper}
+        linked, pots = {}, {}
+        for link in mixed.links:
+            if link.signal not in sim.inputs:
+                continue
+            voltage = voltages.get(link)
+            linked[link.signal] = link.describe(voltage)
+            if (part := wipers.get(link.net)) is not None:
+                pots[link.signal] = (part.name, round(part.position * 100, 1))
+            if voltage is not None:
+                value = link.value(voltage, sim.signals[link.signal])
+                if sim.values[link.signal] != value:
+                    self.digital.set_input(link.signal, value, live=True)
+        self.digital.set_linked_inputs(linked, pots)
+
+    def turn_potentiometer(self, name, percent, final):
+        """Move a schematic potentiometer from a Logic simulation slider, the
+        same way its own slider does: preview while moving, save on release."""
+        tools = self.source_tools
+        if tools.pending:
+            return
+        if not tools.position_edit or tools.position_edit['name'] != name:
+            tools.open_potentiometer(name)
+        tools.adjust_position(name, percent, final)
 
     def update_logic_colors(self, values):
         # Samples are taken between complete cycles. Leave clock wires neutral
@@ -547,6 +629,7 @@ class ViewerWindow(QMainWindow):
                 self.status.setText(f"{name}: simulated clock{rate} · Step advances one complete cycle.")
                 return
             self.digital.probe.setCurrentText(name)
+            self.logic_toggle.defaultAction().setChecked(True)
             self.status.setText(f"{name} = {simulation.values[name]} · simulated logic level")
             return
         if kind == "pin" and name in self.pins:

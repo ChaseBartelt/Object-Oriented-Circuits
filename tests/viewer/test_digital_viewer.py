@@ -16,7 +16,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from circuitlab.model.graph import CircuitError
-from circuitlab.viewer.digital import HISTORY_POINTS, RUN_WORK_SECONDS, SLICE_SECONDS, DigitalSimulator, DigitalWaveform
+from circuitlab.viewer.digital import (
+    HISTORY_POINTS, RUN_GAP_LIMIT, RUN_HISTORY_SECONDS, RUN_WORK_SECONDS, SLICE_SECONDS, DigitalSimulator, DigitalWaveform,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -202,6 +204,78 @@ class DigitalViewerTest(unittest.TestCase):
         right = max(button.geometry().right() for button in buttons)
         self.assertLessEqual(right, widget.input_scroll.viewport().width())
         self.assertFalse(widget.input_scroll.horizontalScrollBar().isVisible())
+
+    def test_bus_inputs_get_sliders_that_set_the_value_live(self):
+        source = ('chip Knobs(gate, pitch, level, wide, g, y, z) { gate = input; pitch[16] = input; '
+                  'level[8] = input; wide[80] = input; g = output; y[16] = output; z[80] = output; '
+                  'g = gate & (level > 0); y = pitch; z = wide; }')
+        self.show_source(source)
+        widget = self.widget
+        self.assertEqual(set(widget.input_sliders), {'pitch', 'level', 'wide'})  # a 1-bit input stays a toggle
+        pitch, level, wide = (widget.input_sliders[name] for name in ('pitch', 'level', 'wide'))
+        self.assertEqual(pitch.width(), widget.input_buttons['pitch'].width())
+        # An 8-bit level is linear and reaches every value; dragging sets it at once.
+        self.assertFalse(level.log)
+        level.setValue(200)
+        self.assertEqual(widget.simulation.values['level'], 200)
+        # A 16-bit pitch has a log taper: the middle of the travel is 255, not
+        # 32767, and every value on the way up to the top is still reachable.
+        self.assertTrue(pitch.log)
+        self.assertEqual(pitch.value_at(pitch.maximum() // 2 + 1), 255)
+        self.assertEqual(pitch.value_at(pitch.maximum()), 65535)
+        pitch.setValue(pitch.position_of(440))
+        self.assertEqual((widget.simulation.values['pitch'], widget.simulation.values['y']), (440, 440))
+        self.assertEqual(widget.input_buttons['pitch'].text(), 'pitch  440')
+        # A typed value moves the slider to match.
+        widget.set_input('pitch', 1000)
+        self.assertEqual(pitch.value_at(pitch.value()), 1000)
+        # Switching to linear keeps the value; the choice outlives an edit.
+        pitch.set_log(False)
+        self.assertEqual((pitch.value(), widget.simulation.values['pitch']), (1000, 1000))
+        widget.set_source(source)
+        self.assertFalse(widget.input_sliders['pitch'].log)
+        pitch = widget.input_sliders['pitch']
+        widget.set_input('pitch', 1000)
+        # A minimum and maximum spread just that range over the whole travel,
+        # and stay for that input through an edit.
+        pitch.set_range((200, 300))
+        self.assertEqual((pitch.maximum(), pitch.value()), (100, 100))  # 1000 sits past the top
+        pitch.setValue(0)
+        self.assertEqual(widget.simulation.values['pitch'], 200)
+        pitch.setValue(37)
+        self.assertEqual(widget.simulation.values['pitch'], 237)
+        with self.assertRaises(ValueError):
+            pitch.set_range((300, 200))
+        widget.set_source(source)
+        pitch = widget.input_sliders['pitch']
+        self.assertEqual((pitch.low, pitch.high), (200, 300))
+        pitch.set_range(None)
+        self.assertEqual((pitch.low, pitch.high, pitch.maximum()), (0, 65535, 65535))
+        widget.set_source(source)
+        self.assertEqual(widget.input_sliders['pitch'].high, 65535)
+        # A range wider than 8 bits takes a log taper unless linear was picked.
+        level = widget.input_sliders['level']
+        self.assertFalse(level.can_log)
+        pitch = widget.input_sliders['pitch']
+        pitch.set_log(True)
+        pitch.set_range((20, 2000))
+        self.assertTrue(pitch.log)
+        self.assertEqual((pitch.value_at(0), pitch.value_at(pitch.maximum())), (20, 2000))
+        pitch.set_range(None)
+        widget.set_input('pitch', 1000)
+        # A bus wider than 64 bits slides linearly in even steps up to its top value.
+        wide = widget.input_sliders['wide']
+        self.assertFalse(wide.log)
+        wide.setValue(wide.maximum())
+        self.assertEqual(widget.simulation.values['z'], (1 << 80) - 1)
+        widget.set_input('wide', 1 << 79)
+        self.assertEqual(wide.value(), 32768)
+        # The wheel scrolls past an unclicked slider instead of changing it.
+        position = QPointF(pitch.rect().center())
+        QApplication.sendEvent(pitch, QWheelEvent(
+            position, pitch.mapToGlobal(position), QPoint(), QPoint(0, 120), Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+        self.assertEqual(widget.simulation.values['pitch'], 1000)
 
     def test_waveform_panel_opens_on_demand_and_when_probing(self):
         self.show_source(COUNTER)
@@ -416,6 +490,60 @@ class DigitalViewerTest(unittest.TestCase):
         self.assertFalse(self.widget.waveform.steps)
         self.widget.steps_button.click()
         self.assertTrue(self.widget.waveform.steps)
+
+    def test_run_thins_a_fast_counter_but_keeps_bit_edges_and_every_slow_value(self):
+        # A counter that changes every clock beside an audio-rate sample and a
+        # one-bit tick, as when probing the oscillator's AUDIO output.
+        wave = DigitalWaveform()
+        self.addCleanup(wave.deleteLater)
+        wave.configure(('counter', 'audio', 'tick'), {'counter': 26, 'audio': 16, 'tick': 1})
+        wave.gap = 100
+        for cycle in range(3000):
+            wave.sample_running(cycle, {'counter': cycle, 'audio': cycle // 250, 'tick': cycle // 700 % 2})
+        cycles = [point[0] for point in wave.history]
+        self.assertLess(len(cycles), 3000 // 100 + 30)  # instead of one point per clock
+        self.assertTrue({700, 1400, 2100, 2800} <= set(cycles))  # one-bit edges at their exact cycle
+        audio = [wave.value(index, 'audio') for index in range(len(wave.history))]
+        self.assertEqual(sorted(set(audio)), list(range(12)))  # no audio value is skipped
+        # A bus that holds still for gap cycles keeps its exact transitions.
+        wave.configure(('audio',), {'audio': 16})
+        wave.gap = 100
+        for cycle in range(3000):
+            wave.sample_running(cycle, {'audio': cycle // 250})
+        changes = [cycle for index, (cycle, _) in enumerate(wave.history)
+                   if index and wave.value(index, 'audio') != wave.value(index - 1, 'audio')]
+        self.assertEqual(changes, list(range(250, 3000, 250)))
+        # The simulator sizes the gap so the history spans RUN_HISTORY_SECONDS.
+        self.widget._set_gap(100_000)
+        self.assertEqual(self.widget.waveform.gap, int(100_000 * RUN_HISTORY_SECONDS / HISTORY_POINTS))
+        self.widget._set_gap(50e6)  # never so thin that a 1,042-cycle audio sample is skipped
+        self.assertEqual(self.widget.waveform.gap, RUN_GAP_LIMIT)
+        self.widget._set_gap(8)
+        self.assertEqual(self.widget.waveform.gap, 1)
+
+    def test_cached_columns_match_the_history_through_plateaus_eviction_and_reconfigure(self):
+        wave = DigitalWaveform()
+        self.addCleanup(wave.deleteLater)
+        wave.configure(['a', 'b'], {'a': 1, 'b': 8})
+
+        def check():
+            for index in (None, 0, 1):
+                expected = [point[0] if index is None else point[1][index] for point in wave.history]
+                self.assertEqual(wave._column(index).tolist(), expected)
+
+        # a changes every 3 cycles and b every 5, so runs of equal values
+        # merge into plateaus (their newest point is replaced in place).
+        for cycle in range(2 * HISTORY_POINTS + 7):
+            wave.sample(cycle, {'a': cycle // 3 % 2, 'b': cycle // 5 % 256})
+            if cycle % 97 == 0:
+                check()
+        check()
+        for cycle in range(2 * HISTORY_POINTS + 7, 4 * HISTORY_POINTS):  # past the whole cache
+            wave.sample(cycle, {'a': cycle // 3 % 2, 'b': cycle // 5 % 256})
+        check()
+        wave.configure(['b'], {'b': 8})
+        wave.sample(1, {'b': 9})
+        self.assertEqual(wave._column(0).tolist(), [9])
 
     def test_trace_pixels_keep_a_spike_inside_one_column(self):
         import numpy as np

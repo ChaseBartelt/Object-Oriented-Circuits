@@ -9,7 +9,7 @@ from copy import deepcopy
 import gc
 from itertools import accumulate, islice
 from operator import itemgetter
-from math import ceil
+from math import ceil, log1p
 from types import SimpleNamespace
 from time import perf_counter
 
@@ -22,7 +22,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLayout, QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
-    QSplitter, QStyle, QStyleOptionComboBox, QStylePainter, QTableWidget, QTableWidgetItem, QTabWidget,
+    QSlider, QSplitter, QStyle, QStyleOptionComboBox, QStylePainter, QTableWidget, QTableWidgetItem, QTabWidget,
     QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -50,7 +50,20 @@ SLICE_SECONDS = .004
 # The waveform is the costliest repaint; while running it redraws at most this
 # often. Labels and the schematic still update every tick, and pausing,
 # stepping or clicking always draws the current state at once.
-WAVE_FRAME_SECONDS = 1 / 15
+WAVE_FRAME_SECONDS = 1 / 24
+# ...and never sooner than this many times its last paint's duration after it,
+# so a wide panel full of dense buses paints at most about a quarter of the
+# time and Run, input and slider drags keep the rest.
+WAVE_PAINT_SPACING = 3
+# While running, the waveform history covers about this much wall time: Run
+# thins multi-bit changes to fit HISTORY_POINTS into it (DigitalWaveform.gap),
+# so a fast 50 MHz design still shows audio-rate waveforms whole.
+RUN_HISTORY_SECONDS = 8
+# ...but never thinned to more than this many cycles between multi-bit
+# changes: a bus that holds a value this long (a 48 kHz audio sample holds
+# 1,042 cycles of a 50 MHz clock) keeps every value instead of aliasing when
+# a fast-forwarding design runs millions of cycles per second.
+RUN_GAP_LIMIT = 256
 HISTORY_POINTS = 4096
 BIT_PITCH, BUS_PITCH = 38, 96  # vertical space for a one-bit row and a multi-bit bus row
 ROWS_TOP, AXIS_SPACE = 16, 40
@@ -84,6 +97,8 @@ QComboBox { padding: 2px 6px; }
 QLabel#waveRange { color: #9a9a9a; }
 """
 INPUT_ROWS_SHOWN = 3  # the input area grows to this many rows, then scrolls
+SLIDER_STEPS = 65535  # positions on a bus input's slider (exact up to 16 bits)
+KNOB_STEPS = 1000  # a linked potentiometer's slider: tenths of a percent
 OUTPUT_COLUMNS = 5
 
 
@@ -174,6 +189,123 @@ class WrappingScroll(QScrollArea):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.fit()
+
+
+class InputSlider(QSlider):
+    """A bus input's slider, for sweeping a value like turning a knob.
+
+    The travel covers a range, the whole bus (0 to its top value) unless a
+    minimum and maximum are set with right-click: a narrow range spreads
+    its few values over the whole travel for finer control. It has
+    SLIDER_STEPS positions at most. A range wider than 8 bits (and within
+    64) starts with a log taper, like an audio pot: equal travel multiplies
+    the value by the same factor, so small values such as a pitch in Hz get
+    fine control instead of the top of a 16-bit range taking most of the
+    travel. Narrower ranges (a shape, a level) are linear. Right-click also
+    switches the taper. The wheel scrolls the input area unless the slider
+    was clicked first, so scrolling past it changes nothing.
+    """
+
+    taper_changed = Signal(bool)
+    range_changed = Signal(object)  # (minimum, maximum), or None for the full range
+
+    def __init__(self, name, width, log=None, limits=None, parent=None):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.name, self.top = name, (1 << width) - 1
+        self.preferred_log = log  # None: log when the range allows it
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._apply_range(limits or (0, self.top))
+
+    def _apply_range(self, limits):
+        self.low, self.high = limits
+        span = self.high - self.low
+        self.can_log = 255 < span < 1 << 64
+        self.log = self.can_log and (self.preferred_log is not False)
+        with QSignalBlocker(self):
+            self.setRange(0, min(span, SLIDER_STEPS))
+        self.setPageStep(max(1, (self.maximum() + 1) // 32))
+        taper = ("Log taper: fine control at low values." if self.log else
+                 "Linear." if self.can_log else "")
+        self.setToolTip(f"Drag to sweep {self.name} from {self.low:,} to {self.high:,}. {taper} Right-click to "
+                        "set a minimum and maximum for finer control. Click the slider, then use the arrow "
+                        "keys or the wheel for fine steps. Click the button above to type a value.")
+
+    def value_at(self, position):
+        span, steps = self.high - self.low, self.maximum()
+        if not steps:
+            return self.low
+        if self.log:
+            return self.low + min(span, round((span + 1) ** (position / steps)) - 1)
+        return self.low + (position * span + steps // 2) // steps
+
+    def position_of(self, value):
+        span, steps = self.high - self.low, self.maximum()
+        value = min(max(value, self.low), self.high) - self.low
+        if not steps:
+            return 0
+        if self.log:
+            return round(steps * log1p(value) / log1p(span))
+        return (value * steps + span // 2) // span
+
+    def set_log(self, log):
+        """Switch the taper, keeping the slider on the value it shows."""
+        if self.can_log and log != self.log:
+            value = self.value_at(self.value())
+            self.preferred_log = log
+            self._apply_range((self.low, self.high))
+            with QSignalBlocker(self):
+                self.setValue(self.position_of(value))
+            self.taper_changed.emit(log)
+
+    def set_range(self, limits):
+        """Slide between (minimum, maximum) only; None restores the full range.
+        The input keeps its value until the slider moves."""
+        limits = None if limits is None or tuple(limits) == (0, self.top) else tuple(limits)
+        low, high = limits or (0, self.top)
+        if not 0 <= low < high <= self.top:
+            raise ValueError(f"Use a minimum below the maximum, both from 0 to {self.top:,}.")
+        self._apply_range((low, high))
+        self.range_changed.emit(limits)
+
+    def _ask_range(self):
+        text, accepted = QInputDialog.getText(
+            self, f"{self.name} slider range",
+            f"Minimum and maximum, from 0 to {self.top:,} (for example 20, 2000):",
+            text=f"{self.low}, {self.high}")
+        if not accepted:
+            return
+        try:
+            parts = [part.strip() for part in text.replace(" to ", ",").split(",")]
+            if len(parts) != 2:
+                raise ValueError(f"Enter two numbers, a minimum and a maximum, from 0 to {self.top:,}.")
+            self.set_range(tuple(int(part, 0) for part in parts))
+        except ValueError as error:
+            message = str(error) if "minimum" in str(error) else (
+                f"Enter two whole numbers, a minimum and a maximum, from 0 to {self.top:,}.")
+            QMessageBox.warning(self, "Slider range", message)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        set_range = menu.addAction(f"Set minimum and maximum… (now {self.low:,} to {self.high:,})")
+        full = menu.addAction(f"Full range (0 to {self.top:,})")
+        full.setEnabled((self.low, self.high) != (0, self.top))
+        taper = menu.addAction("Log taper (fine control at low values)")
+        taper.setCheckable(True)
+        taper.setChecked(self.log)
+        taper.setEnabled(self.can_log)
+        chosen = menu.exec(event.globalPos())
+        if chosen is set_range:
+            self._ask_range()
+        elif chosen is full:
+            self.set_range(None)
+        elif chosen is taper:
+            self.set_log(taper.isChecked())
+
+    def wheelEvent(self, event):
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
 
 
 class ProbeBox(QComboBox):
@@ -381,6 +513,22 @@ class OutputsPopup(QFrame):
 
 # Retain cycle coordinates and transition boundaries so skipped rendering samples do not
 # turn a real pulse or plateau into an invented diagonal waveform.
+def _run_starts(values):
+    """Indexes where each run of equal values starts (0 first)."""
+    change = np.empty(len(values), dtype=bool)
+    change[:1] = True
+    np.not_equal(values[1:], values[:-1], out=change[1:])
+    return np.flatnonzero(change)
+
+
+def _run_ends(starts, count):
+    """The last index of each run, given where the runs start."""
+    ends = np.empty_like(starts)
+    ends[:-1] = starts[1:] - 1
+    ends[-1:] = count - 1
+    return ends
+
+
 class DigitalWaveform(QWidget):
     """One step trace per port/probe, using actual simulated cycle positions.
 
@@ -420,6 +568,15 @@ class DigitalWaveform(QWidget):
         # Buses draw as a smooth line through their held values; steps=True
         # shows the exact sample-and-hold staircase instead.
         self.steps = False
+        # Run thins its samples (sample_running): a change in multi-bit rows
+        # alone is kept at most once per gap cycles, while one-bit edges are
+        # always kept. Otherwise a counter that changes every clock fills the
+        # history with a few thousand cycles, too short to show an audio
+        # waveform beside it. The simulator sets gap from its measured speed;
+        # 1 keeps every change.
+        self.gap = 1
+        self._changed_at = 0  # cycle of the latest recorded point that changed a value
+        self._bits = lambda point: None
         # Drawing is cached per row. Paints draw from a snapshot of the history
         # (the view); hover, scrolling and the divider highlight reuse the
         # cached rows, and only zooming, panning, resizing or refresh() (new
@@ -428,6 +585,16 @@ class DigitalWaveform(QWidget):
         self._shown = 0  # the history version the next new view may show
         self._layout = 0  # bumps whenever row positions change
         self._view_key, self._view, self._rows = None, None, {}
+        self.paint_seconds = 0.0  # recent paints' duration (Run spaces repaints by it)
+        # Paints read rows as numpy floats. Those columns live between paints
+        # and only the points recorded since convert (see _column): converting
+        # every point of every visible row each frame was a big part of a Run
+        # repaint.
+        self._appended = 0  # points ever appended: a point's absolute index
+        self._columns = {}  # column (None: cycles) -> (absolute index of its first point, floats)
+        self._elided = {}  # (label, room, font) -> the label cut to fit
+        # The paint fills its whole area itself, so Qt skips the parent's background.
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setMouseTracking(True)
         self.setMinimumHeight(150)
         self.setToolTip("Scroll over the traces to zoom time, drag to pan, double-click to fit all. "
@@ -457,12 +624,15 @@ class DigitalWaveform(QWidget):
         """Store these names' values, in this order, as each sample's tuple."""
         self.recorded = names
         self.column = {name: index for index, name in enumerate(names)}
+        self._columns = {}
         if len(names) > 1:
             self._pick = itemgetter(*names)
         elif names:
             self._pick = lambda values, name=names[0]: (values[name],)
         else:
             self._pick = lambda values: ()
+        bits = [index for index, name in enumerate(names) if self.widths.get(name) == 1]
+        self._bits = itemgetter(*bits) if bits else (lambda point: None)
 
     def value(self, index, name):
         """The value of name in the history point at index."""
@@ -526,19 +696,39 @@ class DigitalWaveform(QWidget):
             self._record(self.traces)
             self.history = deque(((cycle, tuple(values[column] for column in columns))
                                   for cycle, values in self.history), maxlen=HISTORY_POINTS)
+            self._columns = {}
             self._version += 1
             self.refresh()
 
     def sample(self, cycle, values):
+        self._store(cycle, self._pick(values))
+
+    def sample_running(self, cycle, values):
+        """Run's sampler: skip a change in multi-bit rows alone when the last
+        change was recorded under gap cycles ago (see gap). One-bit edges and
+        the ends of plateaus are kept, so a bus that holds still for gap cycles
+        or more keeps its exact transitions."""
+        picked = self._pick(values)
+        if self.gap > 1 and self.history:
+            last = self.history[-1][1]
+            if (picked != last and cycle - self._changed_at < self.gap
+                    and self._bits(picked) == self._bits(last)):
+                return
+        self._store(cycle, picked)
+
+    def _store(self, cycle, picked):
         self.event_index += 1
-        point = (cycle if self.clocked else self.event_index, self._pick(values))
+        point = (cycle if self.clocked else self.event_index, picked)
         # Preserve the first and latest point of a plateau, plus every observed
         # transition. During Run, fast-changing buses are sampled; Step always
         # records the complete settled state of the next cycle.
-        if len(self.history) >= 2 and self.history[-1][1] == point[1] == self.history[-2][1]:
+        if len(self.history) >= 2 and self.history[-1][1] == picked == self.history[-2][1]:
             self.history[-1] = point
         else:
+            if not self.history or self.history[-1][1] != picked:
+                self._changed_at = point[0]
             self.history.append(point)
+            self._appended += 1
         self._version += 1
         # The owner schedules the repaint with refresh()
         # (DigitalSimulator._update_waveform), once per frame, not per sample.
@@ -648,12 +838,12 @@ class DigitalWaveform(QWidget):
         """
         if not len(yf):
             return QPolygonF()
-        change = np.flatnonzero(np.r_[True, yf[1:] != yf[:-1]])
+        change = _run_starts(yf)
         held = yf[change]
-        middle = (xf[change] + np.r_[xf[change[1:]], xf[-1]]) / 2
+        middle = (xf[change] + np.append(xf[change[1:]], xf[-1])) / 2
         column = np.floor(middle).astype(np.int64)
-        starts = np.flatnonzero(np.r_[True, column[1:] != column[:-1]])
-        ends = np.r_[starts[1:] - 1, len(held) - 1]
+        starts = _run_starts(column)
+        ends = _run_ends(starts, len(held))
         lows, highs = np.minimum.reduceat(held, starts), np.maximum.reduceat(held, starts)
         centre = column[starts] + .5
         xs = np.stack([middle[starts], centre, centre, middle[ends]], axis=1)
@@ -667,26 +857,38 @@ class DigitalWaveform(QWidget):
         return QPolygonF(points)
 
     @staticmethod
-    def _trace_pixels(xs, ys, level, width, height):
-        """Row and column indexes of a step trace's pixels, before thickening.
+    def _trace_columns(xs, width):
+        """What every row's trace in one view shares (xs are the samples'
+        pixel columns, 0..width-1): where each sampled column's samples start
+        and end, those columns, and for every column the last sampled column
+        at or left of it (-1 before the first)."""
+        starts = _run_starts(xs)
+        sampled = xs[starts]
+        index = np.searchsorted(sampled, np.arange(width), side="right") - 1
+        return starts, sampled, _run_ends(starts, len(xs)), index
+
+    @classmethod
+    def _trace_spans(cls, xs, ys, level, width, height, columns=None):
+        """The (lowest, highest) row a step trace covers in each column.
 
         xs/ys are the in-view samples' columns (0..width-1) and rows; level is
         the row of the last sample before the view, or None. Every column gets
         the vertical span its samples reached, joined to the held level, so a
         bus changing many times inside one pixel still shows its full swing.
-        Built with numpy and scattered straight into the image: no Python loop
-        runs per sample, and no pixel the trace does not touch is visited.
+        Rows are clipped to 0..height-1; a column with nothing has highest -1.
+        Built with numpy: no Python loop runs per sample. columns is
+        _trace_columns(xs, width), when a view already has it.
         """
         none = level is None
         if len(ys):
-            starts = np.flatnonzero(np.r_[True, xs[1:] != xs[:-1]])
-            sampled = xs[starts]
+            starts, sampled, ends, index = columns or cls._trace_columns(xs, width)
             lows, highs = np.minimum.reduceat(ys, starts), np.maximum.reduceat(ys, starts)
-            lasts = ys[np.r_[starts[1:] - 1, len(ys) - 1]]
+            lasts = ys[ends]
             # A sampled column also joins the level carried in from the left.
-            carried = np.r_[lows[0] if none else level, lasts[:-1]]
+            carried = np.empty_like(lasts)
+            carried[0] = lows[0] if none else level
+            carried[1:] = lasts[:-1]
             # Between sampled columns the trace holds the last value it reached.
-            index = np.searchsorted(sampled, np.arange(width), side="right") - 1
             low = lasts[np.maximum(index, 0)]
             if not none:
                 low = np.where(index >= 0, low, level)
@@ -699,53 +901,85 @@ class DigitalWaveform(QWidget):
             low = np.full(width, level, dtype=np.int64)
             high = low.copy()
         else:
-            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
-        low, high = np.clip(low, 0, height - 1), np.clip(high, -1, height - 1)
-        counts = np.maximum(high - low + 1, 0)
-        columns = np.repeat(np.arange(width), counts)
-        first = np.repeat(np.cumsum(counts) - counts, counts)
-        rows = np.repeat(low, counts) + np.arange(len(columns)) - first
-        return rows, columns
+            return np.zeros(width, dtype=np.int64), np.full(width, -1, dtype=np.int64)
+        return np.clip(low, 0, height - 1), np.clip(high, -1, height - 1)
 
     @classmethod
-    def _trace_mask(cls, xs, ys, level, width, height):
-        """The trace as a (height + 1, width + 1) boolean image, 2 px thick."""
-        rows, columns = cls._trace_pixels(xs, ys, level, width, height)
+    def _trace_mask(cls, xs, ys, level, width, height, columns=None):
+        """The trace as a (height + 1, width + 1) boolean image, 2 px thick.
+
+        Each column's span fills with one comparison over the whole image,
+        which beat scattering every pixel's index by about half on busy rows."""
+        low, high = cls._trace_spans(xs, ys, level, width, height, columns)
+        rows = np.arange(height, dtype=np.int32)[:, None]
+        trace = (rows >= low.astype(np.int32)) & (rows <= high.astype(np.int32))
         mask = np.zeros((height + 1, width + 1), dtype=bool)
-        mask[rows, columns] = True
-        mask[rows + 1, columns + 1] = True  # second pixel, one down and right
+        mask[:-1, :-1] = trace
+        mask[1:, 1:] |= trace  # second pixel, one down and right
         return mask
+
+    def _column(self, index):
+        """One column of the whole history as floats, oldest point first:
+        a recorded value column, or the points' cycles for None. Kept between
+        calls, so only the points appended since convert, plus the newest
+        cached one (a plateau's latest point is replaced in place as it grows)."""
+        history = self.history
+        end = self._appended
+        start = end - len(history)
+
+        def floats(points, count):
+            if index is None:
+                values = map(itemgetter(0), points)
+            else:
+                values = map(itemgetter(index), map(itemgetter(1), points))
+            return np.fromiter(values, dtype=float, count=count)
+
+        cached = self._columns.get(index)
+        if cached is not None:
+            first, column = cached
+            redo = first + len(column) - 1  # the newest cached point's absolute index
+            if first <= start <= redo < end:
+                fresh = list(islice(reversed(history), end - redo))  # the newest points, from the right
+                fresh.reverse()
+                column = np.concatenate((column[start - first:redo - first], floats(fresh, end - redo)))
+                self._columns[index] = start, column
+                return column
+        column = floats(history, len(history))
+        self._columns[index] = start, column
+        return column
 
     def _make_view(self):
         """Snapshot what the traces show: the window, the samples in it (plus
-        the one before, which sets the level at the left edge) and their x."""
+        the one before, which sets the level at the left edge) and their x.
+        lo:hi is that range of history points."""
         left, right = self._plot_x()
         start, end = self.window()
         scale = max(1, right - left) / max(1, end - start)
-        cycles = [point[0] for point in self.history]
-        first_in = bisect_left(cycles, start)
-        last_in = bisect_right(cycles, end)
-        exact_x = left + (np.array(cycles[first_in:last_in], dtype=float) - start) * scale
-        before = self.history[first_in - 1] if first_in else None
+        cycles = self._column(None)
+        first_in = int(np.searchsorted(cycles, start, side="left"))
+        last_in = int(np.searchsorted(cycles, end, side="right"))
+        exact_x = left + (cycles[first_in:last_in] - start) * scale
+        lo = max(0, first_in - 1)
         return SimpleNamespace(
-            left=left, right=right, start=start, end=end, scale=scale,
-            cycles=cycles[max(0, first_in - 1):last_in],
-            points=list(islice(self.history, max(0, first_in - 1), last_in)),
-            before=before is not None, exact_x=exact_x, xs=np.rint(exact_x).astype(np.int64),
-            before_x=left + (before[0] - start) * scale if before is not None else None,
-            latest=self.history[-1][1], columns={})
+            left=left, right=right, start=start, end=end, scale=scale, lo=lo, hi=last_in,
+            cycles=cycles[lo:last_in],
+            points=list(islice(self.history, lo, last_in)),
+            before=first_in > 0, exact_x=exact_x, xs=np.rint(exact_x).astype(np.int64),
+            before_x=left + (cycles[first_in - 1] - start) * scale if first_in else None,
+            latest=self.history[-1][1], columns={}, trace_columns=None, version=self._version)
 
     def _view_series(self, view, name):
         """One row's values in the view: floats for buses up to 53 bits (exact),
         Python integers for wider ones. The first is the earlier point if any."""
         series = view.columns.get(name)
         if series is None:
-            column = self.column[name]
-            values = (values[column] for _, values in view.points)
-            if self.widths[name] <= 53:
-                series = np.fromiter(values, dtype=float, count=len(view.points))
-            else:
+            values = map(itemgetter(self.column[name]), map(itemgetter(1), view.points))
+            if self.widths[name] > 53:
                 series = list(values)
+            elif view.version == self._version:  # the history is as the view saw it
+                series = self._column(self.column[name])[view.lo:view.hi]
+            else:  # samples came in since (a hover or scroll between frames)
+                series = np.fromiter(values, dtype=float, count=len(view.points))
             view.columns[name] = series
         return series
 
@@ -767,42 +1001,39 @@ class DigitalWaveform(QWidget):
         value = view.latest[self.column[name]]
         series = self._view_series(view, name)
         raw = series[1:] if view.before else series
-        earlier = view.points[0][1][self.column[name]] if view.before else None
+        earlier = series[0] if view.before else None
         normal = painter.font()
-        small = QFont(normal)
-        small.setPointSizeF(max(6.0, normal.pointSizeF() * .85))
+        metrics = painter.fontMetrics()
+        font = normal.key()
         painter.setPen(QColor("#f2f2f2"))
         if width == 1:
-            label = painter.fontMetrics().elidedText(
-                f"{name}  {display_value(value, width)}", Qt.TextElideMode.ElideRight, left - 12)
-            painter.drawText(QRectF(6, top, left - 12, band), Qt.AlignmentFlag.AlignVCenter, label)
+            self._label(painter, metrics, font, f"{name}  {display_value(value, width)}", top, band, left - 12)
             base, height, low, span = top + band, band - 4, 0, 1
         else:
             if width <= 53:
                 low, high = int(series.min()), int(series.max())  # floats hold these exactly
             else:
                 low, high = min(series), max(series)
-            metrics = painter.fontMetrics()
-            painter.drawText(QRectF(6, top + 2, left - 12, 18), Qt.AlignmentFlag.AlignVCenter,
-                             metrics.elidedText(name, Qt.TextElideMode.ElideRight, left - 12))
+            self._label(painter, metrics, font, name, top + 2, 18, left - 12)
             painter.setPen(color)
-            painter.drawText(QRectF(6, top + 20, left - 12, 18), Qt.AlignmentFlag.AlignVCenter,
-                             metrics.elidedText(bus_value(value), Qt.TextElideMode.ElideRight, left - 12))
+            self._label(painter, metrics, font, bus_value(value), top + 20, 18, left - 12)
+            small = QFont(normal)
+            small.setPointSizeF(max(6.0, normal.pointSizeF() * .85))
             painter.setFont(small)
             painter.setPen(QColor("#8c8c8c"))
-            painter.drawText(QRectF(6, top + 40, left - 12, 16), Qt.AlignmentFlag.AlignVCenter,
-                             painter.fontMetrics().elidedText(
-                                 f"view {low:,} – {high:,}", Qt.TextElideMode.ElideRight, left - 12))
+            self._label(painter, painter.fontMetrics(), small.key(), f"view {low:,} – {high:,}",
+                        top + 40, 16, left - 12)
             inner = band - 8
             if high == low:
                 base, height, span = top + band / 2, 0, 1
             else:
                 base, height, span = top + 4 + inner, inner, high - low
-            painter.setPen(QColor("#2a2a2a"))
+            # One-pixel rules as filled rows: ~1 us each, where drawLine took ~25.
+            grid = QColor("#2a2a2a")
             for level in (top + 4, top + 4 + inner / 2, top + 4 + inner):
-                painter.drawLine(QPointF(left, level), QPointF(right, level))
-        painter.setPen(QColor("#6f9cc0" if lit else "#393939"))
-        painter.drawLine(QPointF(0 if lit else left, top + band), QPointF(right, top + band))
+                painter.fillRect(left, int(level), right - left + 1, 1, grid)
+        start = 0 if lit else left
+        painter.fillRect(start, top + band, right - start + 1, 1, QColor("#6f9cc0" if lit else "#393939"))
         # Floats hold buses up to 53 bits exactly. Wider ones subtract as
         # Python integers first, so a view spanning only a few counts of a
         # 64+ bit bus still lands on the right rows.
@@ -810,11 +1041,16 @@ class DigitalWaveform(QWidget):
             fractions = (raw - low) / span
         else:
             fractions = np.array([(v - low) / span for v in raw], dtype=float)
-        if width > 1 and not self.steps:
+        # A bus that changes more often than every other pixel column draws as
+        # one vertical stroke per column either way. Rasterizing those (as
+        # Steps does) cost far less than the antialiased curve, which made a
+        # dense audio row ~8 ms and a Run repaint long enough to stall drags.
+        dense = len(fractions) > 1 and np.count_nonzero(fractions[1:] != fractions[:-1]) > (right - left) // 2
+        if width > 1 and not self.steps and not dense:
             exact_y = base - height * fractions
             if earlier is not None:
-                exact_y = np.r_[base - height * (earlier - low) / span, exact_y]
-            line = self._smooth_line(np.r_[view.before_x, view.exact_x] if earlier is not None
+                exact_y = np.concatenate(((base - height * (earlier - low) / span,), exact_y))
+            line = self._smooth_line(np.concatenate(((view.before_x,), view.exact_x)) if earlier is not None
                                      else view.exact_x, exact_y, right)
             painter.setClipRect(QRectF(left, top, right - left + 1, band + 2))
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -833,17 +1069,36 @@ class DigitalWaveform(QWidget):
             ys = np.clip(np.rint(base - height * fractions).astype(np.int64) - top, 0, band)
             level = (min(band, max(0, round(base - height * (earlier - low) / span) - top))
                      if earlier is not None else None)
-            rows, columns = self._trace_pixels(view.xs - left, ys, level, right - left + 1, band + 1)
-            pixels = np.zeros((band + 2, right - left + 2), dtype=np.uint32)
-            pixels[rows, columns] = color.rgba()
-            pixels[rows + 1, columns + 1] = color.rgba()  # 2 px: one down and right
+            xs = view.xs - left
+            if view.trace_columns is None:  # shared by every row of this view
+                view.trace_columns = self._trace_columns(xs, right - left + 1)
+            mask = self._trace_mask(xs, ys, level, right - left + 1, band + 1, view.trace_columns)
+            pixels = np.where(mask, np.uint32(color.rgba()), np.uint32(0))
             image = QImage(pixels.data, pixels.shape[1], pixels.shape[0], pixels.shape[1] * 4,
                            QImage.Format.Format_ARGB32_Premultiplied)
             painter.drawImage(QPointF(left, top), image)
         painter.end()
         return pixmap
 
+    def _label(self, painter, metrics, font, text, top, height, room):
+        """Text at the left of a row, centred in top..top + height and cut
+        with an ellipsis to fit room pixels. Drawn at a point, with the cut
+        remembered: the rectangle form laid every label out again each frame.
+        metrics and font (its key) are the painter's current font's."""
+        key = (text, room, font)
+        fitted = self._elided.get(key)
+        if fitted is None:
+            if len(self._elided) > 4096:
+                self._elided.clear()
+            fitted = self._elided[key] = metrics.elidedText(text, Qt.TextElideMode.ElideRight, room)
+        painter.drawText(QPointF(6, top + (height + metrics.ascent() - metrics.descent()) / 2), fitted)
+
     def paintEvent(self, event):
+        start = perf_counter()
+        self._paint(event)
+        self.paint_seconds = .7 * self.paint_seconds + .3 * (perf_counter() - start)
+
+    def _paint(self, event):
         painter = QPainter(self)
         dirty = event.rect()
         painter.fillRect(dirty, QColor(WAVE_BACKGROUND))
@@ -889,7 +1144,7 @@ class DigitalWaveform(QWidget):
 
     def _paint_hover(self, painter, view, hovered, first_row, last_row):
         """The dashed cursor and each row's value at it, over the cached rows."""
-        values = view.points[max(0, bisect_right(view.cycles, hovered) - 1)][1]
+        values = view.points[max(0, int(np.searchsorted(view.cycles, hovered, side="right")) - 1)][1]
         small = QFont(self.font())
         small.setPointSizeF(max(6.0, small.pointSizeF() * .85))
         painter.setFont(small)
@@ -917,6 +1172,9 @@ class DigitalSimulator(QWidget):
     """Software simulation only; never opens a programmer or reads physical pins."""
 
     values_changed = Signal(object)
+    # (potentiometer, position percent, final): a linked input's slider turns
+    # the schematic pot that feeds it; final is the release that saves it.
+    knob_turned = Signal(str, float, bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -926,6 +1184,16 @@ class DigitalSimulator(QWidget):
         self.layout_records = {}
         self._skip_layout_capture = False
         self.input_buttons, self.output_labels = {}, {}
+        self.input_sliders = {}  # bus input name -> its InputSlider
+        self.slider_tapers = {}  # bus input name -> log taper chosen with right-click
+        self.slider_ranges = {}  # bus input name -> (minimum, maximum) set with right-click
+        # Inputs an electrical circuit sets through adc rows: name -> what sets it.
+        self.linked_inputs, self._input_tips = {}, {}
+        self.pot_sliders = {}  # linked input name -> the slider that turns its pot
+        self.docked = False  # beside the main schematic, without this panel's own pages
+        # (source, profile, compiled modules) of the running simulation, so a
+        # recompile of the same design keeps it running (see set_source).
+        self._source_key = None
         self.user_profile = False
         self.speed = 1.0
         self._last_tick = None
@@ -934,6 +1202,9 @@ class DigitalSimulator(QWidget):
         self._gc_frozen = False  # Run moved existing objects out of the collector's way
         self._frame, self._frame_end = 0, 0.0  # the Run frame whose slices are running
         self._target_cycle = 0.0
+        # Measured Run speed in cycles per second, and the (time, cycle) it is
+        # measured from; it sets how much Run thins the waveform's samples.
+        self._run_rate, self._rate_mark = None, None
         self.timer = QTimer(self)
         # A coarse timer on Windows lands on the 15.6 ms system tick, turning
         # 33 ms into ~47 ms (21 frames/s) and making idle time look like UI
@@ -980,7 +1251,7 @@ class DigitalSimulator(QWidget):
         self.input_grid.setContentsMargins(6, 6, 6, 6)
         self.input_scroll = WrappingScroll(self.input_group)
         self.input_toggle = self._port_toggle("Inputs", toolbar)
-        self.input_toggle.setToolTip("Show or hide the input buttons")
+        self.input_toggle.setToolTip("Show or hide the input buttons and bus sliders")
         # Outputs: a drop-down list of every output value, live while it is open.
         self.output_group = QWidget()
         self.output_grid = QGridLayout(self.output_group)
@@ -1157,7 +1428,23 @@ class DigitalSimulator(QWidget):
             self._split_sized = True
             self._size_waveforms()
 
+    def set_docked(self, docked):
+        """Show only Run, the inputs and the waveforms, for a panel beside the
+        main schematic: a file with adc rows draws its chips there, so this
+        panel's own Schematic and Signals pages would only repeat it."""
+        if docked == self.docked:
+            return
+        self.docked = docked
+        self.tabs.setVisible(not docked)
+        self._show_waveforms(self.wave_toggle.isChecked())
+        sim = self.simulation
+        if not docked and sim is not None:  # catch up the pages docking stopped refreshing
+            for row, (name, width) in enumerate(sim.signals.items()):
+                self.table.item(row, 2).setText(display_value(sim.values[name], width))
+            self.port_view.set_values(sim.values)
+
     def _show_waveforms(self, opened):
+        opened = opened or self.docked
         self.wave_panel.setVisible(opened)
         if opened:
             sizes = self.splitter.sizes()
@@ -1171,7 +1458,71 @@ class DigitalSimulator(QWidget):
         self.output_toggle.setChecked(False)
         super().hideEvent(event)
 
+    def set_linked_inputs(self, linked, pots=None):
+        """Mark the inputs an electrical circuit sets (adc rows), as
+        {name: what sets it}: their button shows that and stops taking clicks,
+        since the next solve would overwrite it anyway. pots maps a linked bus
+        input to the potentiometer on its wire, (name, position percent): its
+        slider then turns that pot (knob_turned), so the waveform and the
+        knob can be watched together; other linked inputs' sliders lock."""
+        self.linked_inputs, pots = dict(linked), pots or {}
+        for name, control in self.input_buttons.items():
+            text = self.linked_inputs.get(name)
+            tip = self._input_tips.setdefault(name, control.toolTip())
+            control.setEnabled(text is None)
+            control.setToolTip(text or tip)
+            slider = self.input_sliders.get(name)
+            if slider is None:
+                continue
+            pot = pots.get(name) if text is not None else None
+            knob = self._pot_slider(name) if pot else self.pot_sliders.get(name)
+            slider.setVisible(pot is None)
+            slider.setEnabled(text is None)
+            if knob is None:
+                continue
+            knob.setVisible(pot is not None)
+            if pot:
+                knob.pot = pot[0]
+                knob.setToolTip(f"Turns {pot[0]} on the schematic, {pot[1]:g}% from its low end. {text}.")
+                if not knob.isSliderDown():
+                    with QSignalBlocker(knob):
+                        knob.setValue(round(pot[1] * KNOB_STEPS / 100))
+
+    def _pot_slider(self, name):
+        """The slider under a linked input that turns its potentiometer."""
+        knob = self.pot_sliders.get(name)
+        if knob is None:
+            knob = QSlider(Qt.Orientation.Horizontal)
+            # Tenths of a percent, so a drag moves a wide input in fine steps;
+            # keys move a whole percent, Page Up/Down ten.
+            knob.setRange(0, KNOB_STEPS)
+            knob.setSingleStep(KNOB_STEPS // 100)
+            knob.setPageStep(KNOB_STEPS // 10)
+            knob.setAccessibleName(f"{name} potentiometer position")
+            knob.pot = None
+            # Keys and the wheel save the position once they pause, like the
+            # schematic's own slider; a drag saves on release.
+            settle = QTimer(knob)
+            settle.setSingleShot(True)
+            settle.setInterval(600)
+            def moved(step, knob=knob, settle=settle):
+                if knob.pot:
+                    self.knob_turned.emit(knob.pot, step * 100 / KNOB_STEPS, False)
+                    if not knob.isSliderDown():
+                        settle.start()
+            def released(knob=knob):
+                if knob.pot:
+                    self.knob_turned.emit(knob.pot, knob.value() * 100 / KNOB_STEPS, True)
+            knob.valueChanged.connect(moved)
+            knob.sliderReleased.connect(released)
+            settle.timeout.connect(released)
+            self.input_sliders[name].parentWidget().layout().addWidget(knob)
+            self.pot_sliders[name] = knob
+        return knob
+
     def toggle_input(self, name):
+        if name in self.linked_inputs:
+            return
         if self.simulation is not None and name in self.simulation.inputs:
             if self.simulation.signals[name] == 1:
                 self.set_input(name, 1 - self.simulation.values[name])
@@ -1180,7 +1531,7 @@ class DigitalSimulator(QWidget):
 
     def edit_input(self, name):
         sim = self.simulation
-        if sim is None or name not in sim.inputs:
+        if sim is None or name not in sim.inputs or name in self.linked_inputs:
             return
         width = sim.signals[name]
         text, accepted = QInputDialog.getText(
@@ -1200,6 +1551,39 @@ class DigitalSimulator(QWidget):
             QMessageBox.warning(self, "Input value", f"Enter an unsigned value that fits in {width} bits.")
             return
         self.set_input(name, value)
+
+    def _input_knob(self, name, control, width):
+        """A bus input's button with a slider under it. Dragging the slider
+        sets the input live, even while running, like turning a knob."""
+        knob = QWidget()
+        column = QVBoxLayout(knob)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        # A taper or range picked with right-click stays for that input through
+        # edits, while the range still fits the bus.
+        limits = self.slider_ranges.get(name)
+        if limits is not None and limits[1] >= 1 << width:
+            limits = None
+        slider = InputSlider(name, width, log=self.slider_tapers.get(name), limits=limits)
+        slider.taper_changed.connect(lambda log, pin=name: self.slider_tapers.__setitem__(pin, log))
+        slider.range_changed.connect(lambda limits, pin=name: self._slider_range_changed(pin, limits))
+        slider.setAccessibleName(f"{name} value")
+        slider.valueChanged.connect(lambda position, pin=name, slider=slider:
+                                    self.set_input(pin, slider.value_at(position)))
+        column.addWidget(control)
+        column.addWidget(slider)
+        self.input_sliders[name] = slider
+        return knob
+
+    def _slider_range_changed(self, name, limits):
+        if limits is None:
+            self.slider_ranges.pop(name, None)
+        else:
+            self.slider_ranges[name] = limits
+        slider, sim = self.input_sliders.get(name), self.simulation
+        if slider is not None and sim is not None:
+            with QSignalBlocker(slider):
+                slider.setValue(slider.position_of(sim.values[name]))
 
     def select_signal(self, name):
         """Probe a signal; with Ctrl held, add it to (or drop it from) the picked rows."""
@@ -1231,6 +1615,9 @@ class DigitalSimulator(QWidget):
         self._skip_layout_capture = False
         self.shutdown()
         self.simulation = None
+        self._source_key = None
+        self.linked_inputs, self._input_tips = {}, {}
+        self._run_rate, self._rate_mark = None, None
         while self.input_grid.count():
             item = self.input_grid.takeAt(0)
             item.widget().hide()
@@ -1241,6 +1628,8 @@ class DigitalSimulator(QWidget):
             label.hide()
             label.deleteLater()
         self.input_buttons.clear()
+        self.input_sliders.clear()
+        self.pot_sliders.clear()
         self.output_labels.clear()
         with QSignalBlocker(self.output_popup.filter):
             self.output_popup.filter.clear()
@@ -1268,7 +1657,18 @@ class DigitalSimulator(QWidget):
     def selected_profile(self):
         return self.profile.currentData() if self.user_profile else "auto"
 
-    def set_source(self, source, *, design=None):
+    def set_source(self, source, *, design=None, keep_running=False):
+        """Build a fresh simulation of source. keep_running keeps the current
+        one, running and with its history, when the design is unchanged: a
+        mixed document's electrical half changed, as when a pot moved."""
+        # A compiled design is compared by its modules, so a comment or the
+        # saved layout block changing in the source does not count.
+        key = (self.selected_profile(),
+               source if design is None else tuple((module[0], module[3]) for module in design.modules))
+        if keep_running and self.simulation is not None and key == self._source_key:
+            self.source, self._design = source, design
+            self._skip_layout_capture = False  # the diagram on screen is still this design's
+            return
         self.source = source
         self._design = design
         self._clear()
@@ -1280,6 +1680,7 @@ class DigitalSimulator(QWidget):
             self._show_error(error)
             return
         self._show_simulation(sim)
+        self._source_key = key
 
     def set_prepared_source(self, source, simulation, error, *, design=None):
         self.source = source
@@ -1300,19 +1701,23 @@ class DigitalSimulator(QWidget):
             scalar = sim.signals[name] == 1
             control.setCheckable(scalar)
             control.setToolTip(f"Toggle {name} between 0 and 1" if scalar else
-                               f"Set {name}: unsigned {sim.signals[name]}-bit bus")
+                               f"Click to type {name} (unsigned {sim.signals[name]}-bit), "
+                               "or drag the slider below it")
             control.setStyleSheet(f"QPushButton:checked {{ background: #235e43; color: {HIGH}; }}")
             control.clicked.connect(lambda checked=False, pin=name: self.toggle_input(pin))
             self.input_buttons[name] = control
-            self.input_grid.addWidget(control)
+            self.input_grid.addWidget(control if scalar else self._input_knob(name, control, sim.signals[name]))
         # Equal widths line the wrapped buttons up in columns. Size for the
         # longest name and a multi-digit value, so values never resize them.
         if self.input_buttons:
             metrics = next(iter(self.input_buttons.values())).fontMetrics()
             width = max(metrics.horizontalAdvance(f"{name}  0x{(1 << sim.signals[name]) - 1:X}"[:28])
                         for name in self.input_buttons) + 34
-            for control in self.input_buttons.values():
-                control.setFixedWidth(min(260, max(90, width)))
+            width = min(260, max(90, width))
+            for name, control in self.input_buttons.items():
+                control.setFixedWidth(width)
+                if name in self.input_sliders:
+                    self.input_sliders[name].parentWidget().setFixedWidth(width)
         for index, name in enumerate(name for name in sim.outputs if name not in self.hex_display.pins):
             label = QLabel()
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1391,7 +1796,8 @@ class DigitalSimulator(QWidget):
 
     def _update_waveform(self):
         now = perf_counter()
-        if self.timer.isActive() and now - self._wave_painted < WAVE_FRAME_SECONDS:
+        spacing = max(WAVE_FRAME_SECONDS, WAVE_PAINT_SPACING * self.waveform.paint_seconds)
+        if self.timer.isActive() and now - self._wave_painted < spacing:
             return
         self._wave_painted = now
         self.waveform.refresh()
@@ -1420,7 +1826,12 @@ class DigitalSimulator(QWidget):
             with QSignalBlocker(control):
                 control.setChecked(bool(value))
             width = sim.signals[name]
-            control.setText(f"{name}  {display_value(value, width)}")
+            # Bus inputs read in decimal (Hz, levels, notes) up to 32 bits.
+            control.setText(f"{name}  {value if width <= 32 else display_value(value, width)}")
+            slider = self.input_sliders.get(name)
+            if slider is not None and not slider.isSliderDown():
+                with QSignalBlocker(slider):
+                    slider.setValue(slider.position_of(value))
         for name, label in self.output_labels.items():
             value, width = sim.values[name], sim.signals[name]
             if self._displayed_values.get(name) == value:
@@ -1428,11 +1839,12 @@ class DigitalSimulator(QWidget):
             label.setText(f"● {name}  {value}" if width == 1 else f"{name}[{width}]  0x{value:X} ({value})")
             if width == 1:
                 label.setStyleSheet(f"color: {HIGH if value else LOW}; font-weight: 600; padding: 5px;")
-        for row, (name, width) in enumerate(sim.signals.items()):
-            value = sim.values[name]
-            if self._displayed_values.get(name) != value:
-                self.table.item(row, 2).setText(display_value(value, width))
-        self.port_view.set_values(sim.values)
+        if not self.docked:  # docked, the Signals table and chip view are hidden
+            for row, (name, width) in enumerate(sim.signals.items()):
+                value = sim.values[name]
+                if self._displayed_values.get(name) != value:
+                    self.table.item(row, 2).setText(display_value(value, width))
+            self.port_view.set_values(sim.values)
         self.hex_display.set_values(sim.values)
         self._displayed_values = sim.values
         self.values_changed.emit(dict(sim.values))
@@ -1441,8 +1853,17 @@ class DigitalSimulator(QWidget):
         self._clear()
         self._show_error(error)
 
-    def set_input(self, name, value):
+    def set_input(self, name, value, *, live=False):
+        """Set a top-level input. live: a value that streams in while Run is
+        on (a knob an adc row reads) applies at the current cycle, without the
+        catch-up burst and full refresh a click gets; the next Run frame shows it."""
         if self.simulation is None:
+            return
+        if live and self.timer.isActive():
+            try:
+                self.simulation.set_input(name, value)
+            except (CircuitError, ValueError) as error:
+                self._failure(error)
             return
         # Catch up on due old-input work for one short slice at most, so the
         # click lands at once. If the design is behind, it applies at the
@@ -1472,8 +1893,14 @@ class DigitalSimulator(QWidget):
         if self.timer.isActive():
             self.advance()
             self.shutdown()
+            # Thinned Run samples can stop short of the paused cycle; record it.
+            sim, history = self.simulation, self.waveform.history
+            if sim is not None and history and history[-1][0] != sim.cycles:
+                self.waveform.sample(sim.cycles, sim.values)
         elif self.simulation is not None and self.simulation.clocks and self.simulation.frequency:
             self._last_tick = perf_counter()
+            self._set_gap(self._run_rate or self.simulation.frequency * self.speed)
+            self._rate_mark = (self._last_tick, self.simulation.cycles)
             # Keep a partial clock period, but never charge paused wall time.
             self._target_cycle = self.simulation.cycles + self._target_cycle % 1
             # A full garbage collection walks every live object (the compiled
@@ -1486,6 +1913,11 @@ class DigitalSimulator(QWidget):
             self.timer.start()
             self.run_button.setText("Pause")
         self._refresh()
+
+    def _set_gap(self, rate):
+        """Thin Run's samples so the history spans about RUN_HISTORY_SECONDS at this speed."""
+        self._run_rate = rate
+        self.waveform.gap = max(1, min(RUN_GAP_LIMIT, int(rate * RUN_HISTORY_SECONDS / HISTORY_POINTS)))
 
     def _accrue_time(self, now):
         if self._last_tick is not None:
@@ -1515,6 +1947,9 @@ class DigitalSimulator(QWidget):
         if self.simulation is None or not self.timer.isActive():
             return
         now = perf_counter()
+        if self._rate_mark is not None and now - self._rate_mark[0] >= .25:
+            self._set_gap((self.simulation.cycles - self._rate_mark[1]) / (now - self._rate_mark[0]))
+            self._rate_mark = (now, self.simulation.cycles)
         budget = RUN_WORK_SECONDS
         if self._work_ended is not None:
             budget = min(budget, max(MIN_RUN_WORK_SECONDS, FRAME_SECONDS - (now - self._work_ended)))
@@ -1531,7 +1966,7 @@ class DigitalSimulator(QWidget):
         due = max(0, int(self._target_cycle + 1e-7) - sim.cycles)
         try:
             if due:
-                sim.advance(due, traces=self.waveform.traces, sample=self.waveform.sample,
+                sim.advance(due, traces=self.waveform.traces, sample=self.waveform.sample_running,
                             sample_every=max(1, ceil(due / 128)), deadline=deadline)
             overdue = max(0, int(self._target_cycle + 1e-7) - sim.cycles)
             self._show_pace(overdue / (sim.frequency * self.speed))

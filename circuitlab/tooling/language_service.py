@@ -13,12 +13,13 @@ from pathlib import Path
 import re
 import sys
 
-from circuitlab.exporters.verilog import check_chips
+from circuitlab.exporters.verilog import check_chips, compile_digital_design
 from circuitlab.language.comments import mask_comments
 from circuitlab.language.compiler import compile_circuit
 from circuitlab.language.gates import GATE_HELP, gate_signature
 from circuitlab.language.linked import imported_definitions, read_includes
 from circuitlab.language.math_blocks import FUNCTION_ARITY, STATE_ARITY
+from circuitlab.language.mixed import check_links
 from circuitlab.math.numbers import SCALES
 from circuitlab.model.graph import CircuitError
 from circuitlab.model.diode import DIODE_NAME
@@ -262,7 +263,13 @@ def _diagnostic(editor, error):
 def check(editor):
     try:
         session = CircuitSession(path=editor.path, source=editor.source, read_source=editor.read)
-        if session.is_digital():
+        if (mixed := session.mixed_source()) is not None:
+            # adc rows: check the electrical parts and the digital design apart,
+            # then that each link joins a wire to an input (language.mixed).
+            circuit = compile_circuit(mixed.electrical, path=editor.path, read_source=editor.read)
+            design = compile_digital_design(mixed.digital, path=editor.path, read_source=editor.read)
+            check_links(mixed, design, circuit)
+        elif session.is_digital():
             check_chips(editor.source, path=editor.path, read_source=editor.read)
         else:
             compile_circuit(editor.source, path=editor.path, read_source=editor.read)

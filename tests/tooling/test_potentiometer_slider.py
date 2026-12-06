@@ -62,11 +62,14 @@ class PotentiometerSliderTest(unittest.TestCase):
         result = self.window.solution
         return None if result is None else result.network.voltage[result.network.nodes.index('out')].real
 
-    def test_click_drag_preview_commits_one_edit_and_undo_restores_gesture(self):
+    def test_double_click_drag_preview_commits_one_edit_and_undo_restores_gesture(self):
         layout = pack_layout(self.view.layout)
         _, a, b, _ = next(row for row in self.view.layout.symbols if row[0].name == 'P1')
-        center = point(tuple((x + y) / 2 for x, y in zip(a, b)))
-        QTest.mouseClick(self.view.viewport(), Qt.MouseButton.LeftButton, pos=self.view.mapFromScene(center))
+        center = self.view.mapFromScene(point(tuple((x + y) / 2 for x, y in zip(a, b))))
+        # A single click probes it like any part; a double click opens the slider.
+        QTest.mouseClick(self.view.viewport(), Qt.MouseButton.LeftButton, pos=center)
+        self.assertTrue(self.view.position_panel.isHidden())
+        QTest.mouseDClick(self.view.viewport(), Qt.MouseButton.LeftButton, pos=center)
         self.assertFalse(self.view.position_panel.isHidden())
         slider = self.view.position_slider
         self.assertEqual(slider.value(), 25)

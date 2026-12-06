@@ -72,14 +72,6 @@ class LogicLayoutSaveTest(unittest.TestCase):
         self.assertFalse(self.window.session.issues)
         self.app.processEvents()
 
-    def logic(self, *, expanded=False):
-        self.window.views.setCurrentWidget(self.window.digital)
-        view = self.window.digital.port_view
-        if view.expanded != expanded:
-            view.toggle_hood()
-        self.app.processEvents()
-        return view
-
     def diagram(self):
         self.window.views.setCurrentIndex(0)
         view = self.window.schematic
@@ -99,15 +91,6 @@ class LogicLayoutSaveTest(unittest.TestCase):
         QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=start + delta)
         self.app.processEvents()
 
-    def drag_logic_node(self, name='count', *, expanded=True, delta=QPoint(70, 40)):
-        view = self.logic(expanded=expanded)
-        item = view.chip_item if name == '__chip__' else view.node_items[name]
-        before = item.pos()
-        self.drag(view, item.sceneBoundingRect().center(), delta)
-        self.assertNotEqual(item.pos(), before)
-        self.assertTrue(self.window.placement_dirty)
-        return view
-
     def drag_inline_node(self, name='count', delta=QPoint(70, 40)):
         view, diagram = self.diagram()
         before = diagram.rects[name].topLeft()
@@ -116,21 +99,17 @@ class LogicLayoutSaveTest(unittest.TestCase):
         self.assertTrue(self.window.placement_dirty)
         return diagram
 
-    def test_inline_and_logic_tab_layouts_save_in_comments_and_reopen_independently(self):
+    def test_chip_diagram_layout_saves_in_comments_and_reopens(self):
         self.open()
-        self.drag_logic_node()
-        logic_record = serialized(self.window.digital.port_view.placement())
         diagram = self.drag_inline_node(delta=QPoint(-60, 80))
         inline_record = serialized(diagram.placement())
         self.assertEqual(self.path.read_text(), COUNTER)
         self.assertTrue(self.window.save())
         saved = layout_payload(self.path.read_text())
         self.assertTrue(saved['logic']['schematic'])
-        self.assertTrue(saved['logic']['simulation']['ooc'])
         self.assertEqual(strip_placement(self.path.read_text()), COUNTER)
         self.assertFalse(self.path.with_name(self.path.name + '.layout.json').exists())
         self.open()
-        self.assertEqual(serialized(self.logic(expanded=True).placement()), logic_record)
         _, reopened = self.diagram()
         self.assertEqual(serialized(reopened.placement()), inline_record)
         self.assertFalse(self.window.placement_dirty)
@@ -144,7 +123,6 @@ class LogicLayoutSaveTest(unittest.TestCase):
         with patch('circuitlab.viewer.digital.perf_counter', return_value=100.0):
             digital.toggle()
             self.assertTrue(digital.timer.isActive())
-            self.drag_logic_node()
             self.drag_inline_node()
             self.assertTrue(self.window.save())
             self.assertIs(digital.simulation, simulation)
@@ -156,15 +134,9 @@ class LogicLayoutSaveTest(unittest.TestCase):
         self.assertEqual(simulation.values['count'], 2)
         self.assertEqual(strip_placement(self.path.read_text()), COUNTER)
 
-    def test_wire_bends_in_both_views_save_without_moving_connected_endpoints(self):
+    def test_wire_bends_save_without_moving_connected_endpoints(self):
         self.open()
         edge = 'count', 'y'
-        view = self.logic(expanded=True)
-        original = view.geometry.routes[edge]
-        self.drag(view, view.edge_items[edge].path().pointAtPercent(.5), QPoint(0, 70))
-        routed = view.geometry.routes[edge]
-        self.assertNotEqual(routed, original)
-        self.assertEqual((routed[0], routed[-1]), (original[0], original[-1]))
         schematic, diagram = self.diagram()
         original_inline = diagram.geometry.routes[edge]
         self.drag(schematic, diagram.mapToScene(diagram.paths[edge].pointAtPercent(.5)), QPoint(0, 90))
@@ -173,41 +145,14 @@ class LogicLayoutSaveTest(unittest.TestCase):
         self.assertEqual((routed_inline[0], routed_inline[-1]), (original_inline[0], original_inline[-1]))
         self.assertTrue(self.window.save())
         self.open()
-        self.assertEqual(self.logic(expanded=True).geometry.routes[edge], routed)
         _, diagram = self.diagram()
         self.assertEqual(diagram.geometry.routes[edge], routed_inline)
         self.assertEqual(strip_placement(self.path.read_text()), COUNTER)
 
-    def test_simulation_port_and_internal_modes_keep_separate_positions(self):
+    def test_undo_reverts_a_diagram_drag_without_changing_source_or_simulation(self):
         self.open()
-        view = self.logic()
-        ports_before = serialized(view.placement())
-        self.drag_logic_node('__chip__', expanded=False)  # the package moves as one part
-        ports_after = serialized(view.placement())
-        self.assertNotEqual(ports_after, ports_before)
-        self.drag_logic_node()
-        self.assertTrue(self.window.save())
-        records = serialized(view.placement())
-        self.open()
-        view = self.logic()
-        self.assertEqual(serialized(view.placement()), records)
-        view.toggle_hood()
-        view.toggle_hood()
-        self.assertEqual(serialized(view.placement()), records)
-
-    def test_undo_reverts_logic_drag_without_changing_source_or_simulation(self):
-        self.open()
-        view = self.logic(expanded=True)
-        initial = serialized(view.geometry.snapshot())
-        self.drag_logic_node()
         self.window.digital.step()
         sim = self.window.digital.simulation
-        view.setFocus()
-        QTest.keyClick(view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
-        self.app.processEvents()
-        self.assertEqual(serialized(view.geometry.snapshot()), initial)
-        self.assertEqual(sim.cycles, 1)
-        self.assertEqual(self.path.read_text(), COUNTER)
         schematic, diagram = self.diagram()
         initial = serialized(diagram.placement())
         self.drag_inline_node()
@@ -222,46 +167,18 @@ class LogicLayoutSaveTest(unittest.TestCase):
         other = self.path.with_name('other.ckt')
         other.write_text(COUNTER)
         self.open()
-        view = self.logic(expanded=True)
-        initial = serialized(view.geometry.snapshot())
-        self.drag_logic_node()
-        moved = serialized(view.geometry.snapshot())
+        _, diagram = self.diagram()
+        initial = serialized(diagram.placement())
+        moved = serialized(self.drag_inline_node().placement())
         self.assertTrue(self.window.save())
         self.open(other)
-        self.assertEqual(serialized(self.logic(expanded=True).geometry.snapshot()), initial)
+        self.assertEqual(serialized(self.diagram()[1].placement()), initial)
         self.open()
-        self.assertEqual(serialized(self.logic(expanded=True).geometry.snapshot()), moved)
-
-    def test_profiles_save_and_restore_distinct_layouts(self):
-        self.path.write_text(BOARD)
-        self.open()
-        digital = self.window.digital
-        self.assertEqual(digital.profile.currentData(), 'de10-lite')
-        view = self.logic()
-        digital.profile.setCurrentIndex(digital.profile.findData('ooc'))
-        self.app.processEvents()
-        raw_initial = serialized(self.logic().geometry.snapshot())
-        digital.profile.setCurrentIndex(digital.profile.findData('de10-lite'))
-        self.app.processEvents()
-        self.drag_logic_node('__chip__', expanded=False)
-        board_record = serialized(view.geometry.snapshot())
-        digital.profile.setCurrentIndex(digital.profile.findData('ooc'))
-        self.app.processEvents()
-        self.assertEqual(serialized(self.logic().geometry.snapshot()), raw_initial)
-        self.drag_logic_node('__chip__', expanded=False, delta=QPoint(-40, 90))
-        raw_record = serialized(view.geometry.snapshot())
-        self.assertTrue(self.window.save())
-        self.open()
-        digital.profile.setCurrentIndex(digital.profile.findData('de10-lite'))
-        self.app.processEvents()
-        self.assertEqual(serialized(self.logic().geometry.snapshot()), board_record)
-        digital.profile.setCurrentIndex(digital.profile.findData('ooc'))
-        self.app.processEvents()
-        self.assertEqual(serialized(self.logic().geometry.snapshot()), raw_record)
+        self.assertEqual(serialized(self.diagram()[1].placement()), moved)
 
     def test_saved_logic_metadata_survives_value_undo_and_discard(self):
         self.open()
-        self.drag_logic_node()
+        self.drag_inline_node()
         self.assertTrue(self.window.save())
         logic = layout_payload(self.path.read_text())['logic']
         self.path.write_text(embed_placement(DIVIDER, 'auto', {}, logic_layouts=logic))
@@ -312,7 +229,6 @@ class LogicLayoutSaveTest(unittest.TestCase):
                 source = COUNTER + '\n# @ooc-layout-begin\n# ' + json.dumps(payload) + '\n# @ooc-layout-end\n'
                 self.path.write_text(source)
                 self.open()
-                self.assertIn('count', self.logic(expanded=True).node_items)
                 _, diagram = self.diagram()
                 self.assertIn('count', diagram.blocks)
                 self.assertEqual(self.path.read_text(), source)

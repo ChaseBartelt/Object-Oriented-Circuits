@@ -256,6 +256,7 @@ class SchematicView(QGraphicsView):
         self.anchors = {}
         self.pin_items = []
         self.captions = []
+        self.part_captions = {}  # part name -> (caption item, how its lines were cut)
         self.caption_bodies = {}
         self.label_offsets = {}
         self.place_pin = False
@@ -407,8 +408,8 @@ class SchematicView(QGraphicsView):
             self.drag = None
         self.scene().clear()
         for items in (self.selection_items, self.paths, self.net_items, self.anchors,
-                      self.pin_items, self.captions, self.caption_bodies, self.packages, self.levels, self.level_offsets,
-                      self.behavior_diagrams):
+                      self.pin_items, self.captions, self.part_captions, self.caption_bodies, self.packages,
+                      self.levels, self.level_offsets, self.behavior_diagrams):
             items.clear()
         self.highlight = None
 
@@ -571,12 +572,26 @@ class SchematicView(QGraphicsView):
     def preview_potentiometers(self, circuit):
         """Refresh value glyphs using the current geometry, including expanded packages."""
         parts = {part.name: part for part in circuit.components}
+        before = {} if self.circuit is None else {part.name: part.position for part in self.circuit.components
+                                                  if part.kind == "P"}
         self.circuit = circuit
         for layouts in (self.level_layouts, self.manual_layouts):
             for key, layout in layouts.items():
                 layouts[key] = replace(layout, symbols=[(parts.get(part.name, part), a, b, top)
                                                        for part, a, b, top in layout.symbols])
-        self._redraw(self.mapToScene(self.viewport().rect().center()), selected=self.highlight)
+        # The symbol does not show the position; only its caption does. While
+        # a drag runs, rewrite just those captions instead of the whole scene
+        # (a full redraw every preview frame made the drag lag).
+        moved = [name for name, part in parts.items() if part.kind == "P" and before.get(name) != part.position]
+        if self.expanded or any(name not in self.part_captions for name in moved):
+            self._redraw(self.mapToScene(self.viewport().rect().center()), selected=self.highlight)
+            return
+        labels = component_labels(circuit)
+        for name in moved:
+            item, cut = self.part_captions[name]
+            lines = labels[name] if cut is None else [*cut, *labels[name][1:]]
+            item.setText("\n".join(lines))
+            item.setToolTip("\n".join(labels[name]))
 
     def mapped(self, position):
         if self.symbol_turn is not None:
@@ -662,11 +677,13 @@ class SchematicView(QGraphicsView):
             counts[part.kind] += 1
             name = labels[part.name]
             compact = part.name in layout.compact_labels and len(name) > 1
+            cut = None  # keep the caption's first line as component_labels gives it
             if compact:
-                name = name[1:]
+                name, cut = name[1:], ()
             elif len(name[0]) > 24:
                 prefix = "U" if part.kind in {"O", "A"} else part.kind
                 name = [f"{prefix}#{counts[part.kind]}", *name[1:]]
+                cut = (name[0],)
             pos, alignment = self.symbol(part, a, b, top)
             powered_amp = part.kind in {"O", "A"} and bool(part.vplus and part.vminus)
             transparent = QBrush(QColor(0, 0, 0, 0))
@@ -716,7 +733,7 @@ class SchematicView(QGraphicsView):
                 if part.kind == "A":
                     pos, alignment = (x, y + .1), "center"
             self.symbol_turn = None
-            component_captions.append((name, pos, ("component", part.name), alignment, compact))
+            component_captions.append((name, pos, ("component", part.name), alignment, compact, cut))
             if before is not None:
                 overlay_items[part.name] = [item for item in scene.items() if item not in before]
         for pos in (layout.grounds if wires_visible else ()):
@@ -725,11 +742,13 @@ class SchematicView(QGraphicsView):
             self.anchors.setdefault(net, self.scene_position(pos))
         compact_font = QFont(self.label_font)
         compact_font.setPixelSize(COMPACT_LABEL_SIZE)
-        for name, pos, probe, alignment, compact in component_captions:
+        for name, pos, probe, alignment, compact, cut in component_captions:
             caption = self.place_caption(name, pos, INK, probe, alignment,
                                          move_key=("component", probe[1]),
                                          font=compact_font if compact else None)
             caption.setToolTip("\n".join(labels[probe[1]]))
+            if self.level is None:
+                self.part_captions[probe[1]] = caption, cut
             if probe[1] in overlay_items:
                 overlay_items[probe[1]].append(caption)
         for name, pos in (layout.labels.items() if wires_visible else ()):
@@ -1876,27 +1895,21 @@ class SchematicView(QGraphicsView):
         return (x - 0.61, y), "right"
 
     def potentiometer_symbol(self, part, a, b):
+        # A resistor standing straight between the high and low pins (no bent
+        # leads), with the wiper's arrow pointing at the middle of the track
+        # from the wiper pin. The caption gives the position, so the drawing
+        # is the same at every one.
         x, y = a
-        center = x + (b[0] - x) * 0.38
         offset = pin_offset(POT_PIN_OFFSET, self.pin_grid)
-        body = [
-            (center + (0 if i in (0, 9) else 0.2 if i % 2 else -0.2), y + 0.6 - 1.2 * i / 9)
-            for i in range(10)
-        ]
-        self.lines([(x, y + offset), (center, y + offset), body[0]])
+        half = min(.7, offset - .15)
+        body = [(x + (0 if i in (0, 9) else .23 if i % 2 else -.23), y + half - 2 * half * i / 9)
+                for i in range(10)]
+        self.lines([(x, y + offset), body[0]])
         self.lines(body)
-        self.lines([body[-1], (center, y - offset), (x, y - offset)])
-        # The tap moves along the resistive track; its external terminal stays fixed.
-        at = (1 - part.position) * 9
-        index = min(int(at), 8)
-        fraction = at - index
-        tip = tuple(start + (end - start) * fraction for start, end in zip(body[index], body[index + 1]))
-        tail = center + 1.1, y
-        self.lines([b, tail, tip])
-        length = math.dist(tip, tail)
-        dx, dy = ((end - start) / length for start, end in zip(tip, tail))
-        self.lines([(tip[0] + .25 * dx + .12 * dy, tip[1] + .25 * dy - .12 * dx),
-                    tip, (tip[0] + .25 * dx - .12 * dy, tip[1] + .25 * dy + .12 * dx)])
+        self.lines([body[-1], (x, y - offset)])
+        tip = x + .3, y
+        self.lines([b, tip])
+        self.lines([(tip[0] + .25, y - .12), tip, (tip[0] + .25, y + .12)])
         return ((a[0] + b[0]) / 2, y + offset + 0.2), "center"
 
     def audio_symbol(self, part, a, b, top):
@@ -1983,6 +1996,12 @@ class SchematicView(QGraphicsView):
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and not self.place_pin and not event.modifiers():
             items = self.items(event.position().toPoint())
+            if self.source_editing and self.circuit is not None:
+                name = next((item.data(1) for item in items if item.data(0) == "component"), None)
+                if any(part.name == name and part.kind == "P" for part in self.circuit.components):
+                    self.potentiometer_requested.emit(name)
+                    event.accept()
+                    return
             board = any(isinstance(item.data(0), str) and item.data(0).startswith("perfboard")
                         for item in items)
             occupied = {"component", "hood", "wire", "under-wire", "back-wire", "back-pin",
@@ -2487,9 +2506,9 @@ class SchematicView(QGraphicsView):
                 self.probed.emit(drag.kind, drag.name)
                 if self.source_editing and drag.kind == 'component':
                     part = next((part for part in self.circuit.components if part.name == drag.name), None)
-                    if part and part.kind == 'P':
-                        self.potentiometer_requested.emit(drag.name)
-                    elif part and part.kind == 'K' and drag.caption is None:
+                    # A potentiometer selects and moves like any part on a
+                    # single click; a double click opens its slider.
+                    if part and part.kind == 'K' and drag.caption is None:
                         self.switch_requested.emit(drag.name)
         else:
             if drag.control:
